@@ -1,0 +1,37 @@
+## @file
+#  Debug Anti-Reboot ResetSystemLib for Xiaomi Mi A1 (MSM8953).
+#  Intercepts all ResetSystem calls, logs the reason and caller address to
+#  both framebuffer and persistent ramoops, and freezes safely while keeping
+#  the APCS hardware watchdog disabled so the device never auto-reboots.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = DebugResetSystemLib
+  FILE_GUID                      = 6C9A2E41-5B3F-4D88-9A12-3F7E8C14B902
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = ResetSystemLib
+
+[Sources]
+  DebugResetSystemLib.c
+
+[Packages]
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  CacheMaintenanceLib
+  DebugLib
+  PcdLib
+  PrintLib
+  SerialPortLib
+
+[FixedPcd]
+  gQcomTokenSpaceGuid.PcdMipiFrameBufferAddress
+  gQcomTokenSpaceGuid.PcdMipiFrameBufferWidth
+  gQcomTokenSpaceGuid.PcdMipiFrameBufferHeight

@@ -18,10 +18,44 @@
 #define IS_XIP()  (((UINT64)FixedPcdGet64 (PcdFdBaseAddress) > mSystemMemoryEnd) ||\
                   ((FixedPcdGet64 (PcdFdBaseAddress) + FixedPcdGet32 (PcdFdSize)) <= FixedPcdGet64 (PcdSystemMemoryBase)))
 
+#define APCS_WDOG_RST_REG       0x0B017004ULL
+#define APCS_WDOG_EN_REG        0x0B017008ULL
+#define APCS_WDOG_BARK_VAL_REG  0x0B017010ULL
+#define APCS_WDOG_BITE_VAL_REG  0x0B017014ULL
+
 UINT64  mSystemMemoryEnd = FixedPcdGet64 (PcdSystemMemoryBase) +
                            FixedPcdGet64 (PcdSystemMemorySize) - 1;
 
 VOID EFIAPI ProcessLibraryConstructorList(VOID);
+
+STATIC
+VOID
+PetAndDisableWdt (
+  VOID
+  )
+{
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_EN_REG       = 0;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_BARK_VAL_REG = 0xFFFFFFFF;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_BITE_VAL_REG = 0xFFFFFFFF;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_RST_REG      = 1;
+  MemoryFence ();
+}
+
+STATIC
+VOID
+FreezeForever (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  DEBUG ((EFI_D_ERROR, "\n*** PREPI HALTED: %a (%r) ***\n", Reason, Status));
+  DEBUG ((EFI_D_ERROR, "Auto-reboot disabled. Hold POWER 10s to reboot.\n"));
+  EarlyPaintCheckpoint (0, 12, 0x00FF0000);
+  for (;;) {
+    PetAndDisableWdt ();
+    CpuPause ();
+  }
+}
 
 STATIC
 VOID
@@ -39,34 +73,134 @@ AddHob (
   }
 }
 
+STATIC
+CONST CHAR8 *
+GetVectorName (
+  IN UINT64  VectorId
+  )
+{
+  STATIC CONST CHAR8 * CONST Names[16] = {
+    "CurEL_SP0_Sync",  "CurEL_SP0_IRQ",  "CurEL_SP0_FIQ",  "CurEL_SP0_SError",
+    "CurEL_SPx_Sync",  "CurEL_SPx_IRQ",  "CurEL_SPx_FIQ",  "CurEL_SPx_SError",
+    "Low64_Sync",      "Low64_IRQ",      "Low64_FIQ",      "Low64_SError",
+    "Low32_Sync",      "Low32_IRQ",      "Low32_FIQ",      "Low32_SError"
+  };
+  if (VectorId < 16) {
+    return Names[VectorId];
+  }
+  return "Unknown";
+}
+
+STATIC
+CONST CHAR8 *
+GetEcName (
+  IN UINT32  Ec
+  )
+{
+  switch (Ec) {
+    case 0x00: return "Unknown";
+    case 0x07: return "FP/SIMD Trap";
+    case 0x0E: return "Illegal Execution State";
+    case 0x15: return "SVC64";
+    case 0x16: return "HVC64";
+    case 0x17: return "SMC64";
+    case 0x18: return "MSR/MRS Trap";
+    case 0x20: return "InstAbort (LowerEL)";
+    case 0x21: return "InstAbort (CurEL)";
+    case 0x22: return "PC Alignment Fault";
+    case 0x24: return "DataAbort (LowerEL)";
+    case 0x25: return "DataAbort (CurEL)";
+    case 0x26: return "SP Alignment Fault";
+    case 0x2F: return "SError";
+    case 0x3C: return "BRK64";
+    default:   return "Other";
+  }
+}
+
 VOID
 EFIAPI
 PeiExceptionHandler (
-  IN UINT64 Esr,
-  IN UINT64 Far,
-  IN UINT64 Elr
+  IN UINT64  VectorId,
+  IN UINT64  Esr,
+  IN UINT64  Far,
+  IN UINT64  Elr,
+  IN UINT64  Spsr,
+  IN UINT64  SavedSp,
+  IN UINT64  SavedLr
   )
 {
-  // 1. Pet and keep watchdog disabled
-  *(volatile UINT32 *)(UINTN)0x0B017010 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017014 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
-  *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+  UINT32  Ec;
+  UINT32  Iss;
+  UINT64  Sctlr;
+  UINT64  Ttbr0;
+  UINTN   CurEl;
 
-  // 2. Force screen checkpoint: Paint row 0-20 RED
-  EarlyPaintCheckpoint(0, 20, 0x00FF0000);
+  // 1. Pet and keep watchdog disabled immediately
+  PetAndDisableWdt ();
 
-  // 3. Print detailed exception registers to screen
-  DEBUG ((EFI_D_ERROR, "\n*** CPU EXCEPTION AT EL1/EL2 ***\n"));
-  DEBUG ((EFI_D_ERROR, "ESR: 0x%016lx\n", Esr));
-  DEBUG ((EFI_D_ERROR, "FAR: 0x%016lx\n", Far));
-  DEBUG ((EFI_D_ERROR, "ELR: 0x%016lx\n", Elr));
+  // 2. Paint prominent RED top banner (rows 0-12)
+  EarlyPaintCheckpoint (0, 12, 0x00FF0000);
 
-  // 4. Trap and freeze forever petting watchdog so phone never reboots
-  while (1) {
-    *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
-    *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+  Ec    = (UINT32)((Esr >> 26) & 0x3F);
+  Iss   = (UINT32)(Esr & 0x01FFFFFF);
+  CurEl = ArmReadCurrentEL () >> 2;
+  Sctlr = (UINT64)ArmReadSctlr ();
+  Ttbr0 = (UINT64)(UINTN)ArmGetTTBR0BaseAddress ();
+
+  // 3. Print full exception state to both framebuffer and ramoops
+  DEBUG ((EFI_D_ERROR, "\n========================================\n"));
+  DEBUG ((EFI_D_ERROR, "*** PREPI/EARLY-DXE CPU EXCEPTION ***\n"));
+  DEBUG ((EFI_D_ERROR, "Vector: %u (%a)  EL=%u\n", (UINT32)VectorId, GetVectorName (VectorId), (UINT32)CurEl));
+  DEBUG ((EFI_D_ERROR, "EC    : 0x%02x (%a)  ISS=0x%07x\n", Ec, GetEcName (Ec), Iss));
+  DEBUG ((EFI_D_ERROR, "ESR   : 0x%016lx\n", Esr));
+  DEBUG ((EFI_D_ERROR, "FAR   : 0x%016lx\n", Far));
+  DEBUG ((EFI_D_ERROR, "ELR   : 0x%016lx\n", Elr));
+  DEBUG ((EFI_D_ERROR, "SPSR  : 0x%016lx\n", Spsr));
+  DEBUG ((EFI_D_ERROR, "SP    : 0x%016lx\n", SavedSp));
+  DEBUG ((EFI_D_ERROR, "LR    : 0x%016lx\n", SavedLr));
+  DEBUG ((EFI_D_ERROR, "SCTLR : 0x%016lx  TTBR0: 0x%016lx\n", Sctlr, Ttbr0));
+  DEBUG ((EFI_D_ERROR, "Auto-reboot disabled. Hold POWER 10s.\n"));
+  DEBUG ((EFI_D_ERROR, "========================================\n"));
+
+  // 4. Freeze forever petting watchdog so device NEVER reboots
+  for (;;) {
+    PetAndDisableWdt ();
+    CpuPause ();
   }
+}
+
+STATIC
+VOID
+ValidateDeviceTreeStore (
+  VOID
+  )
+{
+  EFI_PHYSICAL_ADDRESS  *DtbStore;
+  EFI_PHYSICAL_ADDRESS  FdtAddr;
+
+  DtbStore = (EFI_PHYSICAL_ADDRESS *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
+  FdtAddr  = *DtbStore;
+
+  DEBUG ((EFI_D_ERROR, "PrePi: DTB store @ 0x%lx = 0x%016lx\n",
+          (UINT64)(UINTN)DtbStore, (UINT64)FdtAddr));
+
+  if (FdtAddr >= 0x80000000ULL && FdtAddr < 0xF2000000ULL &&
+      *(volatile UINT32 *)(UINTN)FdtAddr == 0xedfe0dd0U)
+  {
+    DEBUG ((EFI_D_ERROR, "PrePi: Valid FDT found at 0x%016lx\n", (UINT64)FdtAddr));
+    return;
+  }
+
+  // Fallback check at standard tags_addr (0x80000100)
+  if (*(volatile UINT32 *)(UINTN)0x80000100ULL == 0xedfe0dd0U) {
+    *DtbStore = 0x80000100ULL;
+    DEBUG ((EFI_D_ERROR, "PrePi: Recovered valid FDT at 0x80000100\n"));
+    return;
+  }
+
+  // Clear invalid pointer so KernelFdtDxe returns EFI_NOT_FOUND cleanly instead of crashing
+  *DtbStore = 0;
+  DEBUG ((EFI_D_ERROR, "PrePi: No valid bootloader FDT found; cleared DTB store to 0\n"));
 }
 
 VOID
@@ -75,7 +209,6 @@ PrePiMain(
   IN UINTN StackSize
   )
 {
-
   EFI_HOB_HANDOFF_INFO_TABLE *HobList;
   EFI_STATUS                  Status;
 
@@ -83,29 +216,30 @@ PrePiMain(
   UINTN MemorySize     = 0;
   UINTN UefiMemoryBase = 0;
   UINTN UefiMemorySize = 0;
+  UINTN CurEl;
+
+  PetAndDisableWdt ();
 
   // Architecture-specific initialization
   // Enable Floating Point
   ArmEnableVFP();
 
-  if (ArmReadCurrentEL() == AARCH64_EL2) {
+  CurEl = ArmReadCurrentEL ();
+  if (CurEl == AARCH64_EL2) {
     // Disable TGE so non-secure EL1 can execute freely without trapping to EL2
     ArmWriteHcr(0);
 
-    /* Enable Timer access for non-secure EL1 and EL0
-       The cnthctl_el2 register bits are architecturally
-       UNKNOWN on reset.
-       Disable event stream as it is not in use at this stage
-    */
+    /* Enable Timer access for non-secure EL1 and EL0 */
     ArmWriteCntHctl(CNTHCTL_EL2_EL1PCTEN | CNTHCTL_EL2_EL1PCEN);
   }
 
   /* Enable program flow prediction, if supported */
   ArmEnableBranchPrediction();
 
-  // Checkpoint 1: PrePiMain Entry (Green indicator at rows 0-20)
-  EarlyPaintCheckpoint(0, 20, 0x0000FF00);
-  DEBUG((EFI_D_ERROR, "PrePiMain Started\n"));
+  // Checkpoint 1: PrePiMain Entry (thin Green strip at rows 0-8)
+  EarlyPaintCheckpoint(0, 8, 0x0000FF00);
+  DEBUG((EFI_D_ERROR, "PrePiMain Started (EL=%u, SCTLR=0x%016lx)\n",
+         (UINT32)(CurEl >> 2), (UINT64)ArmReadSctlr ()));
 
   // Declare UEFI region
   MemoryBase     = FixedPcdGet32(PcdSystemMemoryBase);
@@ -115,10 +249,13 @@ PrePiMain(
   StackBase      = (VOID *)(UefiMemoryBase + UefiMemorySize - StackSize);
 
   DEBUG(
-      (EFI_D_INFO | EFI_D_LOAD,
-       "UEFI Memory Base = 0x%llx, Size = 0x%llx \n"
-       "Stack Base = 0x%llx, Stack Size = 0x%llx \n",
-       UefiMemoryBase, UefiMemorySize, StackBase, StackSize));
+      (EFI_D_ERROR,
+       "System RAM: Base=0x%lx Size=0x%lx\n"
+       "UEFI Pool : Base=0x%lx Size=0x%lx\n"
+       "DXE Stack : Base=0x%lx Size=0x%lx\n",
+       (UINT64)MemoryBase, (UINT64)MemorySize,
+       (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize,
+       (UINT64)(UINTN)StackBase, (UINT64)StackSize));
 
   // Set up HOB
   HobList = HobConstructor(
@@ -127,11 +264,11 @@ PrePiMain(
 
   PrePeiSetHobList (HobList);
 
-  // Invalidate cache
+  // Invalidate cache for FD
   InvalidateDataCacheRange(
       (VOID *)(UINTN)PcdGet64(PcdFdBaseAddress), PcdGet32(PcdFdSize));
 
-  // Initialize MMU directly inside PrePiMain (prevents any function return across MMU boundary)
+  // Initialize MMU directly inside PrePiMain
   {
     PARM_MEMORY_REGION_DESCRIPTOR_EX MemoryDescriptorEx = GetPlatformMemoryMap();
     ARM_MEMORY_REGION_DESCRIPTOR     MemoryDescriptor[MAX_ARM_MEMORY_REGION_DESCRIPTOR_COUNT];
@@ -142,14 +279,21 @@ PrePiMain(
     DEBUG((EFI_D_ERROR, "Configuring MMU in PrePiMain...\n"));
 
     while (MemoryDescriptorEx->Length != 0) {
-      AddHob(MemoryDescriptorEx);
+      if (MemoryDescriptorEx->HobOption == AddMem ||
+          MemoryDescriptorEx->HobOption == AddDev ||
+          MemoryDescriptorEx->HobOption == HobOnlyNoCacheSetting)
+      {
+        AddHob(MemoryDescriptorEx);
+      }
 
-      ASSERT(Index < MAX_ARM_MEMORY_REGION_DESCRIPTOR_COUNT);
-      MemoryDescriptor[Index].PhysicalBase = MemoryDescriptorEx->Address;
-      MemoryDescriptor[Index].VirtualBase  = MemoryDescriptorEx->Address;
-      MemoryDescriptor[Index].Length       = MemoryDescriptorEx->Length;
-      MemoryDescriptor[Index].Attributes   = MemoryDescriptorEx->ArmAttributes;
-      Index++;
+      if (MemoryDescriptorEx->HobOption != HobOnlyNoCacheSetting) {
+        ASSERT(Index < MAX_ARM_MEMORY_REGION_DESCRIPTOR_COUNT);
+        MemoryDescriptor[Index].PhysicalBase = MemoryDescriptorEx->Address;
+        MemoryDescriptor[Index].VirtualBase  = MemoryDescriptorEx->Address;
+        MemoryDescriptor[Index].Length       = MemoryDescriptorEx->Length;
+        MemoryDescriptor[Index].Attributes   = MemoryDescriptorEx->ArmAttributes;
+        Index++;
+      }
       MemoryDescriptorEx++;
     }
 
@@ -160,16 +304,16 @@ PrePiMain(
     MemoryDescriptor[Index].Length       = 0;
     MemoryDescriptor[Index].Attributes   = 0;
 
-    DEBUG((EFI_D_ERROR, "Calling ArmConfigureMmu (%d descriptors)...\n", Index));
+    DEBUG((EFI_D_ERROR, "Calling ArmConfigureMmu (%u descriptors)...\n", (UINT32)Index));
     Status = ArmConfigureMmu(MemoryDescriptor, &TranslationTableBase, &TranslationTableSize);
-    DEBUG((EFI_D_ERROR, "MMU Configured: %r! TTBR0=%p\n", Status, TranslationTableBase));
+    DEBUG((EFI_D_ERROR, "MMU Configured: %r! TTBR0=%p Size=0x%lx\n",
+           Status, TranslationTableBase, (UINT64)TranslationTableSize));
     if (EFI_ERROR(Status)) {
-      EarlyPaintCheckpoint(0, 40, 0x00FF0000);
-      while (1) { *(volatile UINT32 *)(UINTN)0x0B017004 = 1; *(volatile UINT32 *)(UINTN)0x0B017008 = 0; }
+      FreezeForever ("ArmConfigureMmu failed", Status);
     }
 
-    // Checkpoint 2: MMU Configured and Enabled (Cyan indicator at rows 20-40)
-    EarlyPaintCheckpoint(20, 20, 0x0000FFFF);
+    // Checkpoint 2: MMU Configured and Enabled (Cyan strip at rows 8-16)
+    EarlyPaintCheckpoint(8, 8, 0x0000FFFF);
     DEBUG((EFI_D_ERROR, "=== MMU STABLE AND VERIFIED ===\n"));
 
     if (FeaturePcdGet(PcdPrePiProduceMemoryTypeInformationHob)) {
@@ -177,11 +321,13 @@ PrePiMain(
     }
   }
 
+  // Validate bootloader DTB store safely after MMU is up
+  ValidateDeviceTreeStore ();
+
   // Add HOBs
   DEBUG((EFI_D_ERROR, "Calling BuildStackHob...\n"));
   BuildStackHob ((UINTN)StackBase, StackSize);
 
-  // TODO: Call CpuPei as a library
   DEBUG((EFI_D_ERROR, "Calling BuildCpuHob...\n"));
   BuildCpuHob (ArmGetPhysicalAddressBits (), PcdGet8 (PcdPrePiCpuIoSize));
 
@@ -190,63 +336,35 @@ PrePiMain(
   SetBootMode (BOOT_WITH_DEFAULT_SETTINGS);
 
   // Initialize Platform HOBs (CpuHob and FvHob)
-  DEBUG((EFI_D_ERROR, "PlatformPeim In \n"));
+  DEBUG((EFI_D_ERROR, "PlatformPeim In\n"));
   Status = PlatformPeim();
   DEBUG((EFI_D_ERROR, "PlatformPeim Out: %r\n", Status));
   if (EFI_ERROR(Status)) {
-    EarlyPaintCheckpoint(120, 60, 0x00FF0000);
-    while (1) { *(volatile UINT32 *)(UINTN)0x0B017004 = 1; *(volatile UINT32 *)(UINTN)0x0B017008 = 0; }
+    FreezeForever ("PlatformPeim failed", Status);
   }
-
-  // Checkpoint 3: PlatformPeim Done (Yellow indicator at rows 40-50)
-  EarlyPaintCheckpoint(40, 10, 0x00FFFF00);
 
   // SEC phase needs to run library constructors by hand.
   DEBUG((EFI_D_ERROR, "ProcessLibraryConstructorList In\n"));
   ProcessLibraryConstructorList();
   DEBUG((EFI_D_ERROR, "ProcessLibraryConstructorList Out\n"));
 
-  // Checkpoint 3b: Library Constructors Done (Orange indicator at rows 50-60)
-  EarlyPaintCheckpoint(50, 10, 0x00FF8000);
-
-  // Pet watchdog and give full timeout right before heavy decompression
-  *(volatile UINT32 *)(UINTN)0x0B017010 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017014 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
-  *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+  // Pet watchdog before heavy LZMA decompression
+  PetAndDisableWdt ();
 
   // Assume the FV that contains the SEC (our code) also contains a compressed FV.
-  DEBUG((EFI_D_ERROR, "DecompressFirstFv In \n"));
+  DEBUG((EFI_D_ERROR, "DecompressFirstFv In\n"));
   Status = DecompressFirstFv();
   DEBUG((EFI_D_ERROR, "DecompressFirstFv Out: %r\n", Status));
   if (EFI_ERROR(Status)) {
-    EarlyPaintCheckpoint(120, 60, 0x00FF0000);
-    while (1) { *(volatile UINT32 *)(UINTN)0x0B017004 = 1; *(volatile UINT32 *)(UINTN)0x0B017008 = 0; }
+    FreezeForever ("DecompressFirstFv failed", Status);
   }
 
-  // Pet watchdog immediately after decompression
-  *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
-
-  // Checkpoint 4: DXE FV Decompressed (Blue indicator at rows 60-70)
-  EarlyPaintCheckpoint(60, 10, 0x000000FF);
-
-  // Checkpoint 5: Transferring control to DXE Core (White indicator at rows 70-80)
-  EarlyPaintCheckpoint(70, 10, 0x00FFFFFF);
-
-  // Pet watchdog with max 3.7 minute timeout right before handing over to DXE Core
-  *(volatile UINT32 *)(UINTN)0x0B017010 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017014 = 0xFFFFFFFF;
-  *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
-  *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+  PetAndDisableWdt ();
 
   // Load the DXE Core and transfer control to it
-  DEBUG((EFI_D_ERROR, "LoadDxeCoreFromFv In \n"));
+  DEBUG((EFI_D_ERROR, "=== HANDING OFF TO DXE CORE ===\n"));
   Status = LoadDxeCoreFromFv(NULL, 0);
-  DEBUG((EFI_D_ERROR, "LoadDxeCoreFromFv Out: %r\n", Status));
-
-  // Checkpoint Error: LoadDxeCoreFromFv returned! (Magenta indicator at rows 80-100)
-  EarlyPaintCheckpoint(80, 20, 0x00FF00FF);
-  while (1) { *(volatile UINT32 *)(UINTN)0x0B017004 = 1; *(volatile UINT32 *)(UINTN)0x0B017008 = 0; }
+  FreezeForever ("LoadDxeCoreFromFv returned", Status);
 }
 
 VOID
@@ -262,7 +380,7 @@ CEntryPoint(
   PrePiMain(StackBase, StackSize);
 
   // DXE Core should always load and never return
-  ASSERT(FALSE);
+  FreezeForever ("PrePiMain returned", EFI_ABORTED);
 }
 
 VOID
@@ -270,6 +388,8 @@ SecondaryCEntryPoint(
   IN  UINTN  MpId
   )
 {
-  // We must never get into this function on UniCore system
-  ASSERT(FALSE);
+  // Keep secondary core halted safely
+  for (;;) {
+    CpuPause ();
+  }
 }

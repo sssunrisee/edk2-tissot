@@ -533,7 +533,9 @@ PlatformSmbiosDriverEntryPoint(
   CHAR8 *Serial;
 
   Fdt = GetFdt ();
-  ASSERT(Fdt != NULL);
+  if (Fdt == NULL) {
+    DEBUG((EFI_D_ERROR, "PlatformSmbiosDxe: GetFdt() returned NULL, continuing without FDT\n"));
+  }
 
   // TYPE0 BIOS Information
   AsciiSPrint(
@@ -552,13 +554,16 @@ PlatformSmbiosDriverEntryPoint(
   AsciiStrCpyS(
       mSysInfoVersionName, sizeof(mSysInfoVersionName),
       (CHAR8 *)PcdGetPtr(PcdDeviceCodeName));
-  Serial = param_get_android_serial_number (fdt_get_cmdline_items (Fdt, NULL));
-  if (Serial != NULL) {
-    DEBUG((EFI_D_INFO, "Android Serial Number: %a\n", Serial));
-    ZeroMem(mSysInfoSerial, sizeof(mSysInfoSerial));
-    AsciiStrCpyS(
-        mSysInfoSerial, sizeof(mSysInfoSerial),
-        Serial);
+  if (Fdt != NULL) {
+    keyval **CmdItems = fdt_get_cmdline_items (Fdt, NULL);
+    Serial = (CmdItems != NULL) ? param_get_android_serial_number (CmdItems) : NULL;
+    if (Serial != NULL) {
+      DEBUG((EFI_D_INFO, "Android Serial Number: %a\n", Serial));
+      ZeroMem(mSysInfoSerial, sizeof(mSysInfoSerial));
+      AsciiStrCpyS(
+          mSysInfoSerial, sizeof(mSysInfoSerial),
+          Serial);
+    }
   }
   LogSmbiosData(
       (EFI_SMBIOS_TABLE_HEADER *)&mSysInfoType1, mSysInfoType1Strings, NULL);
@@ -603,13 +608,15 @@ PlatformSmbiosDriverEntryPoint(
 
   // TYPE19 Memory Array Map Information
 
-  while (fdt_get_memory(Fdt, (int)Node, (uint64_t*)&MemoryBase, (uint64_t*)&MemorySize)) {
-    mMemArrMapInfoType19.StartingAddress = RShiftU64(MemoryBase, 10);
-    mMemArrMapInfoType19.EndingAddress = mMemArrMapInfoType19.StartingAddress + RShiftU64(MemorySize, 10);
-    LogSmbiosData(
-        (EFI_SMBIOS_TABLE_HEADER *)&mMemArrMapInfoType19,
-        mMemArrMapInfoType19Strings, NULL);
-    Node++;
+  if (Fdt != NULL) {
+    while (fdt_get_memory(Fdt, (int)Node, (uint64_t*)&MemoryBase, (uint64_t*)&MemorySize)) {
+      mMemArrMapInfoType19.StartingAddress = RShiftU64(MemoryBase, 10);
+      mMemArrMapInfoType19.EndingAddress = mMemArrMapInfoType19.StartingAddress + RShiftU64(MemorySize, 10);
+      LogSmbiosData(
+          (EFI_SMBIOS_TABLE_HEADER *)&mMemArrMapInfoType19,
+          mMemArrMapInfoType19Strings, NULL);
+      Node++;
+    }
   }
 
   // TYPE32 Boot Information

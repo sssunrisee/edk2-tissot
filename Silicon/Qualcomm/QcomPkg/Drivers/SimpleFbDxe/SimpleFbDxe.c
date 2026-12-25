@@ -251,5 +251,6 @@ SimpleFbDxeInitialize(
 
   ASSERT_EFI_ERROR(Status);
 
+  DEBUG((EFI_D_ERROR, "SimpleFbDxe: GOP installed (%ux%u @ 0x%lx): %r\n", MipiFrameBufferWidth, MipiFrameBufferHeight, (UINT64)FrameBufferAddress, Status));
   return Status;
 }

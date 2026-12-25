@@ -9,6 +9,7 @@
 
 GCC_ASM_IMPORT (CEntryPoint)
 GCC_ASM_IMPORT (SecondaryCEntryPoint)
+GCC_ASM_IMPORT (PeiExceptionHandler)
 
 GCC_ASM_IMPORT (ArmEnableInstructionCache)
 GCC_ASM_IMPORT (ArmEnableDataCache)
@@ -27,204 +28,278 @@ _StackSize:
   .quad FixedPcdGet32(PcdPrePiStackSize)
 
 _ModuleEntryPoint:
-  mov x10, FixedPcdGet64 (PcdDeviceTreeStore)
-  str x0, [x10] // oh my fdt
+  /* Save DTB pointer passed in x0 by bootloader */
+  mov   x10, FixedPcdGet64 (PcdDeviceTreeStore)
+  str   x0, [x10]
 
-  /* Checkpoint 3: PrePi Entry (Paint 40 rows YELLOW at row 80) */
-  movz  x7, #(2880 * 80) & 0xFFFF
-  movk  x7, #(0x90000000 + (2880 * 80)) >> 16, lsl #16
+  /* Disable & pet APCS hardware watchdog (0x0B017000) immediately */
+  movz  x7, #0x7000
+  movk  x7, #0x0B01, lsl #16
+  mov   w8, #0xFFFFFFFF
+  str   wzr, [x7, #8]                  /* WDT0_EN = 0 */
+  str   w8, [x7, #16]                  /* WDT0_BARK_TIME = max */
+  str   w8, [x7, #20]                  /* WDT0_BITE_TIME = max */
+  movz  w8, #1
+  str   w8, [x7, #4]                   /* WDT0_RST = 1 (pet) */
+  dsb   sy
+
+  /* Checkpoint 3: PrePi ASM Entry (Paint 10 rows YELLOW at rows 20-30, 1080px stride=4320) */
+  movz  x7, #(4320 * 20) & 0xFFFF
+  movk  x7, #(0x90000000 + (4320 * 20)) >> 16, lsl #16
   movz  x8, #0xFFFF
   orr   x8, x8, x8, lsl #32
-  movz  x9, #(720 * 40 / 2)
+  movz  x9, #(1080 * 10 / 2)
 .Lpaint_yellow:
   str   x8, [x7], #8
   subs  x9, x9, #1
   b.ne  .Lpaint_yellow
 
-  movz  x7, #(0x1000 + (2880 * 80)) & 0xFFFF
-  movk  x7, #(0x90000000 + 0x1000 + (2880 * 80)) >> 16, lsl #16
-  movz  x9, #(720 * 40 / 2)
-.Lpaint_yellow2:
-  str   x8, [x7], #8
-  subs  x9, x9, #1
-  b.ne  .Lpaint_yellow2
-
-  mov x0, #0
-  mov x1, #0
+  mov   x0, #0
+  mov   x1, #0
 
   /* First ensure all interrupts are disabled */
-  bl ASM_PFX(ArmDisableInterrupts)
+  bl    ASM_PFX(ArmDisableInterrupts)
 
   /* Ensure that the MMU and caches are off */
-  bl ASM_PFX(ArmDisableCachesAndMmu)
+  bl    ASM_PFX(ArmDisableCachesAndMmu)
 
-  /* Invalide I-Cache */
-  bl ASM_PFX(ArmInvalidateInstructionCache)
+  /* Invalidate I-Cache */
+  bl    ASM_PFX(ArmInvalidateInstructionCache)
 
   /* Invalidate TLB */
-  bl ASM_PFX(ArmInvalidateTlb)
+  bl    ASM_PFX(ArmInvalidateTlb)
 
-  mrs x0, sctlr_el1
-  orr x0, x0, #CTRL_SPAN_BIT
-  msr sctlr_el1, x0
+  mrs   x0, sctlr_el1
+  orr   x0, x0, #CTRL_SPAN_BIT
+  msr   sctlr_el1, x0
 
 _SetupExceptionVector:
-  ldr     x0, =VectorTable
-  bl      ArmWriteVBar
+  ldr   x0, =VectorTable
+  bl    ArmWriteVBar
 
   /* Also set VBAR_EL2 if running at EL2 */
-  mrs     x0, CurrentEL
-  cmp     x0, #(2 << 2)
-  b.ne    1f
-  ldr     x0, =VectorTable
-  msr     vbar_el2, x0
+  mrs   x0, CurrentEL
+  cmp   x0, #(2 << 2)
+  b.ne  1f
+  ldr   x0, =VectorTable
+  msr   vbar_el2, x0
+  isb
 1:
-  mrs     x4, mpidr_el1
-  and     x4, x4, #0xFFFF
-  lsr     x4, x4, #8
-  cbnz    x4, SecondaryCpuEntry
+  mrs   x4, mpidr_el1
+  and   x4, x4, #0xFFFF
+  lsr   x4, x4, #8
+  cbnz  x4, SecondaryCpuEntry
 
 _DonNotTrap_VFP_SIMD:
-  mrs x0, CPACR_EL1
+  mrs   x0, CPACR_EL1
   /* Bit 20 and 21 */
-  orr x0, x0, #0x300000
-  msr CPACR_EL1, x0
-  isb sy
+  orr   x0, x0, #0x300000
+  msr   CPACR_EL1, x0
+  isb   sy
 
 _SetupPrimaryCoreStack:
-  ldr x0, _StackBase     /* Stack base arg0 */
-  ldr x1, _StackSize     /* Stack size arg1 */
+  ldr   x0, _StackBase     /* Stack base arg0 */
+  ldr   x1, _StackSize     /* Stack size arg1 */
 
   /* Zero Init stack safely with 64-bit integer stores */
-  add x2, x0, x1         /* End of Stack */
-  mov x3, x0             /* Stack Base */
+  add   x2, x0, x1         /* End of Stack */
+  mov   x3, x0             /* Stack Base */
 
-  mov x4, xzr
-  mov x5, xzr
+  mov   x4, xzr
+  mov   x5, xzr
 
 _ClearStack:
   /* Assumes StackBase is 128-bit aligned, StackSize is a multiple of 16B */
-  stp   x4, x5, [x3], #16                        /* Fill every 16 bytes */
-  cmp   x3, x2                                   /* Compare Size */
+  stp   x4, x5, [x3], #16
+  cmp   x3, x2
   b.lt  _ClearStack
 
-  add sp, x2, xzr                                /* Initalize SP */
+  add   sp, x2, xzr        /* Initialize SP */
 
 _EnableCache:
-  bl ArmInvalidateDataCache
-  bl ASM_PFX(ArmEnableInstructionCache)
-  bl ASM_PFX(ArmEnableDataCache)
+  bl    ArmInvalidateDataCache
+  bl    ASM_PFX(ArmEnableInstructionCache)
+  bl    ASM_PFX(ArmEnableDataCache)
 
 _PrepareArguments:
-  /* Checkpoint 4: Primary Stack Ready & Caches Enabled (Paint 40 rows MAGENTA at row 120) */
-  movz  x7, #(2880 * 120) & 0xFFFF
-  movk  x7, #(0x90000000 + (2880 * 120)) >> 16, lsl #16
+  /* Checkpoint 4: Primary Stack Ready & Caches Enabled (Paint 10 rows MAGENTA at rows 30-40) */
+  movz  x7, #(4320 * 30) & 0xFFFF
+  movk  x7, #(0x90000000 + (4320 * 30)) >> 16, lsl #16
   movz  x8, #0x00FF
   movk  x8, #0x00FF, lsl #16
   orr   x8, x8, x8, lsl #32
-  movz  x9, #(720 * 40 / 2)
+  movz  x9, #(1080 * 10 / 2)
 .Lpaint_magenta:
   str   x8, [x7], #8
   subs  x9, x9, #1
   b.ne  .Lpaint_magenta
 
-  movz  x7, #(0x1000 + (2880 * 120)) & 0xFFFF
-  movk  x7, #(0x90000000 + 0x1000 + (2880 * 120)) >> 16, lsl #16
-  movz  x9, #(720 * 40 / 2)
-.Lpaint_magenta2:
-  str   x8, [x7], #8
-  subs  x9, x9, #1
-  b.ne  .Lpaint_magenta2
-
   /* x0 = _StackBase and x1 = _StackSize */
-  ldr x0, _StackBase     /* Stack base arg0 */
-  ldr x1, _StackSize     /* Stack size arg1 */
+  ldr   x0, _StackBase     /* Stack base arg0 */
+  ldr   x1, _StackSize     /* Stack size arg1 */
 
-  bl CEntryPoint
+  bl    CEntryPoint
 
 .align 3
 dead:
-  b dead                      /* We should never get here */
+  movz  x7, #0x7000
+  movk  x7, #0x0B01, lsl #16
+  movz  w8, #1
+  str   wzr, [x7, #8]
+  str   w8, [x7, #4]
+  b     dead
 
-.section .text.vectors, "ax"
 .balign 2048
 VectorTable:
-  /* ARM64 Vector Table: 16 vectors, each 0x80 (128) bytes */
-  .rept 16
-    b _ExceptionHandler
-    .space 0x80 - 4
-  .endr
+  /* ARM64 Vector Table: 16 vectors, each 0x80 (128) bytes, tagged with vector ID 0..15 */
+  /* Current EL with SP0: Sync(0), IRQ(1), FIQ(2), SError(3) */
+  movz  x16, #0
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #1
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #2
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #3
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  /* Current EL with SPx: Sync(4), IRQ(5), FIQ(6), SError(7) */
+  movz  x16, #4
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #5
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #6
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #7
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  /* Lower EL using AArch64: Sync(8), IRQ(9), FIQ(10), SError(11) */
+  movz  x16, #8
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #9
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #10
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #11
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  /* Lower EL using AArch32: Sync(12), IRQ(13), FIQ(14), SError(15) */
+  movz  x16, #12
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #13
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #14
+  b     _ExceptionHandler
+  .space 0x80 - 8
+  movz  x16, #15
+  b     _ExceptionHandler
+  .space 0x80 - 8
 
-.text
 .global _ExceptionHandler
 .align 3
 _ExceptionHandler:
-  /* 1. Pet hardware watchdog IMMEDIATELY as the very first action */
+  /* 1. Disable & pet hardware watchdog IMMEDIATELY */
   movz  x7, #0x7000
   movk  x7, #0x0B01, lsl #16           /* 0x0B017000 */
-  movz  x8, #1
-  str   w8, [x7, #4]                   /* WDT0_RST = 1 (pet) */
   str   wzr, [x7, #8]                  /* WDT0_EN = 0 (disable) */
+  movz  w8, #1
+  str   w8, [x7, #4]                   /* WDT0_RST = 1 (pet) */
 
-  /* Save exception registers */
-  mrs   x0, esr_el1
-  mrs   x1, far_el1
-  mrs   x2, elr_el1
+  /* 2. Capture SP and LR before switching to safe emergency stack */
+  mov   x5, sp
+  mov   x6, x30
 
-  /* 2. Paint a thin 10-row RED strip at the very top (rows 0-10) to clearly signal exception */
-  /* FbBase = 0x90000000, 10 rows * 1080 pixels * 4 bytes = 43200 bytes */
+  /* 3. Read exception syndrome/address/PC/SPSR for current EL */
+  mrs   x7, CurrentEL
+  cmp   x7, #(2 << 2)
+  b.eq  .Lexc_el2
+  mrs   x1, esr_el1
+  mrs   x2, far_el1
+  mrs   x3, elr_el1
+  mrs   x4, spsr_el1
+  b     .Lexc_call_c
+.Lexc_el2:
+  mrs   x1, esr_el2
+  mrs   x2, far_el2
+  mrs   x3, elr_el2
+  mrs   x4, spsr_el2
+
+.Lexc_call_c:
+  mov   x0, x16                        /* arg0 = VectorId (0..15) */
+
+  /* Switch SP to safe emergency stack at top of PrePi stack - 0x400 */
+  ldr   x7, _StackBase
+  ldr   x8, _StackSize
+  add   x7, x7, x8
+  sub   x7, x7, #0x400
+  and   x7, x7, #~0xF
+  mov   sp, x7
+
+  /* Call C handler: PeiExceptionHandler(VectorId, Esr, Far, Elr, Spsr, SavedSp, SavedLr) */
+  bl    ASM_PFX(PeiExceptionHandler)
+
+  /* Fallback if C ever returns: paint 20-row RED strip at rows 0-20 and freeze forever */
   movz  x7, #0x0000
   movk  x7, #0x9000, lsl #16
   movz  x8, #0x0000
   movk  x8, #0x00FF, lsl #16
-  orr   x8, x8, x8, lsl #32           /* Red = 0x00FF0000 */
-  movz  x9, #(10 * 1080 / 2)          /* 5400 stores */
+  orr   x8, x8, x8, lsl #32
+  movz  x9, #(20 * 1080 / 2)
 .Lpaint_red_strip:
   str   x8, [x7], #8
   subs  x9, x9, #1
   b.ne  .Lpaint_red_strip
 
 .Lfreeze_loop:
-  /* 3. Freeze CPU indefinitely while resetting watchdog timer (WILL NEVER REBOOT) */
   movz  x7, #0x7000
   movk  x7, #0x0B01, lsl #16
-  movz  x8, #1
-  str   w8, [x7, #4]                   /* WDT0_RST = 1 (pet) */
-  str   wzr, [x7, #8]                  /* WDT0_EN = 0 (disable) */
+  str   wzr, [x7, #8]
+  movz  w8, #1
+  str   w8, [x7, #4]
   b     .Lfreeze_loop
 
 SecondaryCpuEntry:
   /* Keep the incoming index */
-  mov x19, x4
+  mov   x19, x4
 
-  mov x5, #0x8
-  sub x4, x5, x4
+  mov   x5, #0x8
+  sub   x4, x5, x4
 
   ubfiz x2, x4, #15, #8
 
 _SetupSecondaryCoreStack:
-  ldr x3, _StackBase     /* Stack base arg0 */
+  ldr   x3, _StackBase     /* Stack base arg0 */
 
-  add x2, x3, x2
-  sub x3, x2, #0x8000    /* Stack size arg1 */
+  add   x2, x3, x2
+  sub   x3, x2, #0x8000    /* Stack size arg1 */
 
-  mov x4, xzr
-  mov x5, xzr
+  mov   x4, xzr
+  mov   x5, xzr
 
 _ClearStackSecondary:
   /* Assumes StackBase is 128-bit aligned, StackSize is a multiple of 16B */
-  stp     x4, x5, [x3], #16
-  cmp     x3, x2                                   /* Compare Size */
-  b.lt    _ClearStackSecondary
+  stp   x4, x5, [x3], #16
+  cmp   x3, x2
+  b.lt  _ClearStackSecondary
 
-  add sp, x2, xzr                                  /* Initalize SP */
+  add   sp, x2, xzr        /* Initialize SP */
 
-  bl ArmInvalidateDataCache
+  bl    ArmInvalidateDataCache
 
   /* Enter MpPark spin */
-  mov x0, x19
-  bl SecondaryCEntryPoint
+  mov   x0, x19
+  bl    SecondaryCEntryPoint
 
 secondarydead:
   wfe
-  b secondarydead                      /* We should never get here */
+  b     secondarydead

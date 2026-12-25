@@ -516,21 +516,28 @@ VOID EFIAPI PlatformBootManagerBeforeConsole(VOID)
   EfiBootManagerUpdateConsoleVariable(
       ConIn, (EFI_DEVICE_PATH_PROTOCOL *)&mUsbKeyboard, NULL);
 
-  EFI_HANDLE *              handles;
-  UINTN                     NoHandles;
+  EFI_HANDLE *              handles = NULL;
+  UINTN                     NoHandles = 0;
   EFI_DEVICE_PATH_PROTOCOL *devicehandle;
-  /*CHAR16 *devicepathtxt;*/
-  // EfiBootManagerUpdateConsoleVariable(ConIn,
-  //  (EFI_DEVICE_PATH_PROTOCOL*)&gQcomKeypadDeviceGuid, NULL);
-  gBS->LocateHandleBuffer(
+  EFI_STATUS                InputStatus;
+  UINTN                     InputIdx;
+
+  DEBUG((EFI_D_ERROR, "PlatformBm: BeforeConsole - locating SimpleTextInputEx handles...\n"));
+  InputStatus = gBS->LocateHandleBuffer(
       ByProtocol, &gEfiSimpleTextInputExProtocolGuid, NULL, &NoHandles,
       &handles);
-  devicehandle = DevicePathFromHandle(handles[1]);
-  EfiBootManagerUpdateConsoleVariable(
-      ConIn, devicehandle, NULL); /*
-            devicepathtxt = ConvertDevicePathToText(devicehandle,TRUE,TRUE);
-            DEBUG((DEBUG_ERROR,"There are %s handles\n",devicepathtxt));
-            ASSERT(0);*/
+  if (!EFI_ERROR(InputStatus) && handles != NULL && NoHandles > 0) {
+    DEBUG((EFI_D_ERROR, "PlatformBm: Found %u SimpleTextInputEx handles\n", (UINT32)NoHandles));
+    for (InputIdx = 0; InputIdx < NoHandles; InputIdx++) {
+      devicehandle = DevicePathFromHandle(handles[InputIdx]);
+      if (devicehandle != NULL) {
+        EfiBootManagerUpdateConsoleVariable(ConIn, devicehandle, NULL);
+      }
+    }
+    gBS->FreePool(handles);
+  } else {
+    DEBUG((EFI_D_ERROR, "PlatformBm: No SimpleTextInputEx handles (%r)\n", InputStatus));
+  }
 
   //
   // Add the hardcoded serial console device path to ConIn, ConOut, ErrOut.
@@ -620,6 +627,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   UINTN                         PosX;
   UINTN                         PosY;
 
+  DEBUG((EFI_D_ERROR, "PlatformBm: AfterConsole In\n"));
   FirmwareVerLength = StrLen(PcdGetPtr(PcdFirmwareVersionString));
 
   //
@@ -656,6 +664,7 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
   //
   // Connect the rest of the devices.
   //
+  DEBUG((EFI_D_ERROR, "PlatformBm: EfiBootManagerConnectAll...\n"));
   EfiBootManagerConnectAll();
 
   //
@@ -694,7 +703,9 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       &gSwitchSlotsAppFileGuid, L"Reboot to other slot", LOAD_OPTION_ACTIVE);
 #endif
 
+  DEBUG((EFI_D_ERROR, "PlatformBm: PlatformSetup...\n"));
   PlatformSetup();
+  DEBUG((EFI_D_ERROR, "PlatformBm: AfterConsole Out\n"));
 }
 
 /**
@@ -741,4 +752,12 @@ VOID EFIAPI PlatformBootManagerWaitCallback(UINT16 TimeoutRemain)
 
   If this function returns, BDS attempts to enter an infinite loop.
 **/
-VOID EFIAPI PlatformBootManagerUnableToBoot(VOID) { return; }
+VOID EFIAPI PlatformBootManagerUnableToBoot(VOID) {
+  DEBUG((EFI_D_ERROR, "\n=== PlatformBootManagerUnableToBoot: Entering safe debug hold (no auto-reboot) ===\n"));
+  Print(L"\n[DEBUG] No bootable OS found. Auto-reboot disabled.\n");
+  for (;;) {
+    *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
+    *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
+    CpuPause();
+  }
+}

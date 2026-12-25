@@ -117,10 +117,10 @@ SMBIOS_TABLE_TYPE4 mProcessorInfoType4_a53 = {
     0,                  // ThreadCount2;
 };
 
-CHAR8 mCpuName[128] = "Qualcomm Snapdragon 632";
+CHAR8 mCpuName[128] = "Qualcomm Snapdragon 625 (MSM8953)";
 
 CHAR8 *mProcessorInfoType4Strings[] = {
-    "BGA", "Qualcomm", "Snapdragon 632", NULL};
+    "BGA", "Qualcomm", "Snapdragon 625 (MSM8953)", NULL};
 
 /***********************************************************************
         SMBIOS data definition  TYPE7  Cache Information

@@ -17,13 +17,16 @@
   GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT
 
 [PcdsFixedAtBuild.common]
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x8000004F
+  # Full debug logging (ERROR | DISPATCH | INFO | FS | LOAD | WARN | INIT)
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800000CF
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0F
   gEfiMdeModulePkgTokenSpaceGuid.PcdImageProtectionPolicy|0x00000000
   gEfiMdeModulePkgTokenSpaceGuid.PcdDxeNxMemoryProtectionPolicy|0x00000000
 
   gQcomTokenSpaceGuid.PcdMipiFrameBufferWidth|1080
   gQcomTokenSpaceGuid.PcdMipiFrameBufferHeight|1920
+  gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleWidth|1080
+  gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|1920
 
   # Simple Init
   gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|403
@@ -31,3 +34,12 @@
   gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
   gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
   gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"tissot"
+
+[LibraryClasses.common]
+  # Anti-reboot debug trap: intercept all ResetSystem calls and freeze with diagnostics
+  HwResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
+  ResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
+
+[LibraryClasses.common.DXE_RUNTIME_DRIVER]
+  HwResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
+  ResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf

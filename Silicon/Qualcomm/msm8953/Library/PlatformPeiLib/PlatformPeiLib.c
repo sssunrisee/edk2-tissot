@@ -163,7 +163,7 @@ VOID InstallPlatformHob()
 
   if (!initialized) {
     UINTN Data  = (UINTN)&ShLib;
-    UINTN Data2 = 0x9FFFF000; // Info Blk
+    UINTN Data2 = 0x9FEFF000; // Info Blk (below pstore)
 
     BuildMemHobForFv(EFI_HOB_TYPE_FV2);
     BuildGuidDataHob(&gEfiShLibHobGuid, &Data, sizeof(Data));

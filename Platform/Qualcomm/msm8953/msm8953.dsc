@@ -30,7 +30,7 @@
   gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000         # Starting address (MSM8953 true DDR base)
   gArmTokenSpaceGuid.PcdSystemMemorySize|0x7E000000         # Fit 2GB devices safely
 
-  gArmTokenSpaceGuid.PcdCpuVectorBaseAddress|0x9ff8c000     # CPU Vectors
+  gArmTokenSpaceGuid.PcdCpuVectorBaseAddress|0x9FE8C000     # CPU Vectors (below pstore)
   gArmTokenSpaceGuid.PcdArmArchTimerFreqInHz|19200000
   gArmTokenSpaceGuid.PcdArmArchTimerSecIntrNum|18
   gArmTokenSpaceGuid.PcdArmArchTimerIntrNum|19
@@ -42,7 +42,8 @@
   gArmTokenSpaceGuid.PcdGicInterruptInterfaceBase|0x0B002000
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision|0x00008953
-  gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x9FF90000      # UEFI Stack
+  gArmPlatformTokenSpaceGuid.PcdCPUCoresStackBase|0x9FE90000
+  gEmbeddedTokenSpaceGuid.PcdPrePiStackBase|0x9FE90000      # UEFI Stack (below pstore)
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize|0x00040000      # 256K stack
   gEmbeddedTokenSpaceGuid.PcdPrePiCpuIoSize|44
 
