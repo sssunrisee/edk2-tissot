@@ -10,6 +10,8 @@
 #include <Library/PlatformPrePiLib.h>
 #include <Library/ArmMmuLib.h>
 #include <Library/PlatformMemoryMapLib.h>
+#include <Library/Dwc3UsbSerialLib.h>
+#include <Library/TimerLib.h>
 
 #include <Ppi/GuidedSectionExtraction.h>
 
@@ -49,8 +51,9 @@ FreezeForever (
   )
 {
   DEBUG ((EFI_D_ERROR, "\n*** PREPI HALTED: %a (%r) ***\n", Reason, Status));
-  DEBUG ((EFI_D_ERROR, "Auto-reboot disabled. Hold POWER 10s to reboot.\n"));
+  DEBUG ((EFI_D_ERROR, "Auto-reboot disabled. Entering Live USB Debug Monitor...\n"));
   EarlyPaintCheckpoint (0, 12, 0x00FF0000);
+  Dwc3UsbDebugMonitor (Reason, FALSE);
   for (;;) {
     PetAndDisableWdt ();
     CpuPause ();
@@ -147,7 +150,7 @@ PeiExceptionHandler (
   Sctlr = (UINT64)ArmReadSctlr ();
   Ttbr0 = (UINT64)(UINTN)ArmGetTTBR0BaseAddress ();
 
-  // 3. Print full exception state to both framebuffer and ramoops
+  // 3. Print full exception state to framebuffer, ramoops, and live USB COM
   DEBUG ((EFI_D_ERROR, "\n========================================\n"));
   DEBUG ((EFI_D_ERROR, "*** PREPI/EARLY-DXE CPU EXCEPTION ***\n"));
   DEBUG ((EFI_D_ERROR, "Vector: %u (%a)  EL=%u\n", (UINT32)VectorId, GetVectorName (VectorId), (UINT32)CurEl));
@@ -159,10 +162,11 @@ PeiExceptionHandler (
   DEBUG ((EFI_D_ERROR, "SP    : 0x%016lx\n", SavedSp));
   DEBUG ((EFI_D_ERROR, "LR    : 0x%016lx\n", SavedLr));
   DEBUG ((EFI_D_ERROR, "SCTLR : 0x%016lx  TTBR0: 0x%016lx\n", Sctlr, Ttbr0));
-  DEBUG ((EFI_D_ERROR, "Auto-reboot disabled. Hold POWER 10s.\n"));
+  DEBUG ((EFI_D_ERROR, "Entering Live USB Debug Monitor (no auto-reboot)\n"));
   DEBUG ((EFI_D_ERROR, "========================================\n"));
 
-  // 4. Freeze forever petting watchdog so device NEVER reboots
+  // 4. Interactive USB debug monitor (never reboots)
+  Dwc3UsbDebugMonitor ("CPU EXCEPTION", FALSE);
   for (;;) {
     PetAndDisableWdt ();
     CpuPause ();
@@ -217,29 +221,48 @@ PrePiMain(
   UINTN UefiMemoryBase = 0;
   UINTN UefiMemorySize = 0;
   UINTN CurEl;
+  BOOLEAN UsbOk;
 
   PetAndDisableWdt ();
 
   // Architecture-specific initialization
-  // Enable Floating Point
   ArmEnableVFP();
 
   CurEl = ArmReadCurrentEL ();
   if (CurEl == AARCH64_EL2) {
-    // Disable TGE so non-secure EL1 can execute freely without trapping to EL2
     ArmWriteHcr(0);
-
-    /* Enable Timer access for non-secure EL1 and EL0 */
     ArmWriteCntHctl(CNTHCTL_EL2_EL1PCTEN | CNTHCTL_EL2_EL1PCEN);
   }
 
-  /* Enable program flow prediction, if supported */
   ArmEnableBranchPrediction();
 
   // Checkpoint 1: PrePiMain Entry (thin Green strip at rows 0-8)
   EarlyPaintCheckpoint(0, 8, 0x0000FF00);
-  DEBUG((EFI_D_ERROR, "PrePiMain Started (EL=%u, SCTLR=0x%016lx)\n",
-         (UINT32)(CurEl >> 2), (UINT64)ArmReadSctlr ()));
+  UsbOk = Dwc3UsbSerialInit ();
+  DEBUG((EFI_D_ERROR, "PrePiMain Started (EL=%u, SCTLR=0x%016lx, VBAR=0x%016lx, PhysBits=%u, USB=%u)\n",
+         (UINT32)(CurEl >> 2),
+         (UINT64)ArmReadSctlr (),
+         (UINT64)ArmReadVBar (),
+         (UINT32)ArmGetPhysicalAddressBits (),
+         UsbOk ? 1U : 0U));
+
+  // Give USB host ~2.5s to enumerate CDC-ACM Virtual COM Port and optionally break into live monitor
+  if (UsbOk) {
+    DEBUG((EFI_D_ERROR, "USB CDC-ACM live (VID=0x1209 PID=0x8953). Waiting 2.5s for host...\n"));
+    for (UINTN ms = 0; ms < 2500; ms++) {
+      PetAndDisableWdt ();
+      Dwc3UsbSerialPoll ();
+      if (Dwc3UsbSerialRxAvailable ()) {
+        UINT8 Key = 0;
+        Dwc3UsbSerialRead (&Key, 1);
+        DEBUG((EFI_D_ERROR, "Host key 0x%02x received -> entering live monitor!\n", Key));
+        Dwc3UsbDebugMonitor ("PrePi Pre-MMU Break", TRUE);
+        break;
+      }
+      MicroSecondDelay (1000);
+    }
+    DEBUG((EFI_D_ERROR, "USB ready=%u, continuing PrePi...\n", Dwc3UsbSerialIsReady () ? 1U : 0U));
+  }
 
   // Declare UEFI region
   MemoryBase     = FixedPcdGet32(PcdSystemMemoryBase);
@@ -275,6 +298,7 @@ PrePiMain(
     UINTN                            Index = 0;
     VOID                            *TranslationTableBase;
     UINTN                            TranslationTableSize;
+    VOID                            *TestPage;
 
     DEBUG((EFI_D_ERROR, "Configuring MMU in PrePiMain...\n"));
 
@@ -304,10 +328,22 @@ PrePiMain(
     MemoryDescriptor[Index].Length       = 0;
     MemoryDescriptor[Index].Attributes   = 0;
 
-    DEBUG((EFI_D_ERROR, "Calling ArmConfigureMmu (%u descriptors)...\n", (UINT32)Index));
+    // Sanity check PrePi AllocatePages before ArmConfigureMmu
+    TestPage = AllocatePages (1);
+    DEBUG((EFI_D_ERROR, "Pre-MMU TestPage=%p, flushing caches before ArmConfigureMmu (%u descs)...\n",
+           TestPage, (UINT32)Index));
+    if (TestPage != NULL) {
+      *(volatile UINT64 *)TestPage = 0x1122334455667788ULL;
+      DEBUG((EFI_D_ERROR, "TestPage readback=0x%016lx\n", *(volatile UINT64 *)TestPage));
+    }
+
+    // Ensure D-cache is completely invalidated before MMU+D-cache enable
+    ArmInvalidateDataCache ();
+    MemoryFence ();
+
     Status = ArmConfigureMmu(MemoryDescriptor, &TranslationTableBase, &TranslationTableSize);
-    DEBUG((EFI_D_ERROR, "MMU Configured: %r! TTBR0=%p Size=0x%lx\n",
-           Status, TranslationTableBase, (UINT64)TranslationTableSize));
+    DEBUG((EFI_D_ERROR, "MMU Configured: %r! TTBR0=%p Size=0x%lx SCTLR=0x%016lx\n",
+           Status, TranslationTableBase, (UINT64)TranslationTableSize, (UINT64)ArmReadSctlr ()));
     if (EFI_ERROR(Status)) {
       FreezeForever ("ArmConfigureMmu failed", Status);
     }
@@ -388,7 +424,6 @@ SecondaryCEntryPoint(
   IN  UINTN  MpId
   )
 {
-  // Keep secondary core halted safely
   for (;;) {
     CpuPause ();
   }

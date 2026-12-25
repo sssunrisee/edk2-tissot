@@ -69,5 +69,6 @@
   PlatformPrePiLib|Silicon/Qualcomm/msm8953/Library/PlatformPrePiLib/PlatformPrePiLib.inf
   MsPlatformDevicesLib|Silicon/Qualcomm/msm8953/Library/MsPlatformDevicesLib/MsPlatformDevicesLib.inf
   SOCSmbiosInfoLib|Silicon/Qualcomm/msm8953/Library/SOCSmbiosInfoLib/SOCSmbiosInfoLib.inf
+  Dwc3UsbSerialLib|Silicon/Qualcomm/msm8953/Library/Dwc3UsbSerialLib/Dwc3UsbSerialLib.inf
 
 [Components.common]

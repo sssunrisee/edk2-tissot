@@ -21,7 +21,11 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
 
     /* UEFI FD (Firmware Device: 32MB at 0x9C000000) */
     {"UEFI FD",           0x9C000000, 0x02000000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
-    {"HLOS Free 3",       0x9E000000, 0x01E8C000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+    {"HLOS Free 3",       0x9E000000, 0x01E70000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+
+    /* Live USB DWC3 Non-Cacheable DMA Block (64KB, persistent across PrePi -> DXE) */
+    {"USB DWC3 DMA",      0x9FE70000, 0x00010000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED_XN},
+    {"USB DMA Pad",       0x9FE80000, 0x0000C000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
 
     /* UEFI Core Runtime / Stack / Vectors (relocated below 0x9FF00000 to preserve pstore) */
     {"CPU Vectors",       0x9FE8C000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},

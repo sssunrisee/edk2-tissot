@@ -1,6 +1,5 @@
 #/** @file
-#  
-#  
+#
 #  Copyright (c) DuoWoA authors. All rights reserved.
 #  Copyright (c) Renegade Project. All rights reserved.
 #
@@ -30,6 +29,7 @@
   MdeModulePkg/MdeModulePkg.dec
   EmbeddedPkg/EmbeddedPkg.dec
   Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
   SimpleInit.dec
 
 [LibraryClasses]
@@ -39,6 +39,7 @@
   BaseLib
   CacheMaintenanceLib
   DebugLib
+  Dwc3UsbSerialLib
   ExtractGuidedSectionLib
   HobLib
   IoLib
@@ -49,6 +50,7 @@
   PlatformPrePiLib
   PrePiHobListPointerLib
   PrePiLib
+  TimerLib
   UfdtLib
 
 [Guids]

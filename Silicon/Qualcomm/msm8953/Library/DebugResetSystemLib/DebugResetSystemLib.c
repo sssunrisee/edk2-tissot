@@ -13,6 +13,7 @@
 #include <Library/BaseLib.h>
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/DebugLib.h>
+#include <Library/Dwc3UsbSerialLib.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/ResetSystemLib.h>
@@ -111,10 +112,8 @@ TrapAndHoldReset (
   // Orange banner at the bottom of the display indicates blocked reset
   PaintResetBanner (0x00FF8000);
 
-  for (;;) {
-    KeepWatchdogDisabled ();
-    CpuPause ();
-  }
+  // Drop into interactive live USB debug monitor (never auto-reboots)
+  Dwc3UsbDebugMonitor (ResetKind, FALSE);
 }
 
 VOID

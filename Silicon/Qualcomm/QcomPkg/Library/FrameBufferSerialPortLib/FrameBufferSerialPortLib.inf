@@ -20,11 +20,13 @@
   MdePkg/MdePkg.dec
   ArmPkg/ArmPkg.dec
   Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
 
 [LibraryClasses]
   ArmLib
   BaseLib
   BaseMemoryLib
+  Dwc3UsbSerialLib
   PcdLib
   IoLib
   HobLib

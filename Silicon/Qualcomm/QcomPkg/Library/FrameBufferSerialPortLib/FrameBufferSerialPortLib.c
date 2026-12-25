@@ -4,6 +4,7 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
+#include <Library/Dwc3UsbSerialLib.h>
 #include <Library/HobLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/TimerLib.h>
@@ -200,6 +201,7 @@ SerialPortInitialize(VOID)
   ArmDisableInterrupts();
 
   FbConReset();
+  Dwc3UsbSerialInit();
   m_Initialized = TRUE;
 
   if (InterruptState)
@@ -452,8 +454,9 @@ SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
   // Keep APCS watchdog disabled and petted
   PetAndDisableWatchdog();
 
-  // Always mirror every byte into persistent ramoops console (0x9FF77000)
+  // Always mirror every byte into persistent ramoops console (0x9FF77000) and live USB CDC-ACM
   RamoopsAppend(Buffer, NumberOfBytes);
+  Dwc3UsbSerialWrite(Buffer, NumberOfBytes);
 
   // Always resync shared cursor so multiple DXE modules never overwrite each other
   SyncFromShared();
@@ -500,6 +503,7 @@ SerialPortWriteCritical(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
 
   PetAndDisableWatchdog();
   RamoopsAppend(Buffer, NumberOfBytes);
+  Dwc3UsbSerialWrite(Buffer, NumberOfBytes);
   SyncFromShared();
 
   m_Color.Foreground = FB_BGRA8888_YELLOW;
@@ -528,11 +532,17 @@ SerialPortWriteCritical(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
 
 UINTN
 EFIAPI
-SerialPortRead(OUT UINT8 *Buffer, IN UINTN NumberOfBytes) { return 0; }
+SerialPortRead(OUT UINT8 *Buffer, IN UINTN NumberOfBytes)
+{
+  return Dwc3UsbSerialRead(Buffer, NumberOfBytes);
+}
 
 BOOLEAN
 EFIAPI
-SerialPortPoll(VOID) { return FALSE; }
+SerialPortPoll(VOID)
+{
+  return Dwc3UsbSerialRxAvailable();
+}
 
 RETURN_STATUS
 EFIAPI

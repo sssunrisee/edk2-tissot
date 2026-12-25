@@ -119,7 +119,7 @@ _ClearStack:
 _EnableCache:
   bl    ArmInvalidateDataCache
   bl    ASM_PFX(ArmEnableInstructionCache)
-  bl    ASM_PFX(ArmEnableDataCache)
+  /* Do NOT enable D-cache before MMU is configured; ArmConfigureMmu enables MMU+D-cache cleanly */
 
 _PrepareArguments:
   /* Checkpoint 4: Primary Stack Ready & Caches Enabled (Paint 10 rows MAGENTA at rows 30-40) */
@@ -214,6 +214,36 @@ _ExceptionHandler:
   str   wzr, [x7, #8]                  /* WDT0_EN = 0 (disable) */
   movz  w8, #1
   str   w8, [x7, #4]                   /* WDT0_RST = 1 (pet) */
+
+  /* 1b. Write raw "[EXC]\n" marker directly to ramoops (0x9FF77000) before touching stack */
+  movz  x7, #0x7000
+  movk  x7, #0x9FF7, lsl #16
+  ldr   w8, [x7, #4]                   /* current start */
+  movz  w9, #0xFFF0
+  movk  w9, #0x0007, lsl #16           /* 0x7FFF0 safety bound */
+  cmp   w8, w9
+  b.hs  .Lskip_raw_exc
+  add   x10, x7, #12
+  add   x10, x10, x8
+  movz  w11, #'['
+  strb  w11, [x10, #0]
+  movz  w11, #'E'
+  strb  w11, [x10, #1]
+  movz  w11, #'X'
+  strb  w11, [x10, #2]
+  movz  w11, #'C'
+  strb  w11, [x10, #3]
+  movz  w11, #']'
+  strb  w11, [x10, #4]
+  movz  w11, #'\n'
+  strb  w11, [x10, #5]
+  add   w8, w8, #6
+  str   w8, [x7, #4]
+  ldr   w11, [x7, #8]
+  add   w11, w11, #6
+  str   w11, [x7, #8]
+  dsb   sy
+.Lskip_raw_exc:
 
   /* 2. Capture SP and LR before switching to safe emergency stack */
   mov   x5, sp

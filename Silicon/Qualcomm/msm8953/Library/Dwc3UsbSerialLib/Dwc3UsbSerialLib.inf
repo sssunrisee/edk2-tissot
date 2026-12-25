@@ -1,0 +1,32 @@
+## @file
+#  Polled-mode Synopsys DWC3 USB CDC-ACM Virtual COM Port & Live Debug Monitor
+#  for Qualcomm MSM8953 (Xiaomi Mi A1 / tissot).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = Dwc3UsbSerialLib
+  FILE_GUID                      = 9A4B3C2D-1E0F-4A5B-8C7D-6E5F4A3B2C1D
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = Dwc3UsbSerialLib
+
+[Sources]
+  Dwc3UsbSerialLib.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
+
+[LibraryClasses]
+  ArmLib
+  ArmSmcLib
+  BaseLib
+  BaseMemoryLib
+  IoLib
+  PrintLib
+  TimerLib
