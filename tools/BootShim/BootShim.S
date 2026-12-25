@@ -7,16 +7,16 @@ _Head:
 
 	/* Fake Linux kernel header */
 
-_StackBase0: //has to be 0 on some devices
-	/* Text Offset */
-	.quad 0
+_StackBase0:
+	/* Text Offset (512KB - required by Qualcomm MSM8953 aboot ARM64 loader) */
+	.quad 0x00080000
 
 _StackSize0:
-	/* Image Size */
-	.quad 0
+	/* Image Size (UEFI_SIZE + 1MB headroom so aboot relocates ramdisk/tags cleanly) */
+	.quad (UEFI_SIZE + 0x00100000)
 
-	/* Flags */
-	.quad 0
+	/* Flags (4KB pages, anywhere in RAM) */
+	.quad 0x0000000A
 
 	/* Reserved */
 	.quad 0
