@@ -48,4 +48,5 @@
   ResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
 
 [Components.common]
+  MdeModulePkg/Universal/SerialDxe/SerialDxe.inf
   Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf
