@@ -45,6 +45,23 @@ PetAndDisableWdt (
 
 STATIC
 VOID
+ArmWdtSafetyNet (
+  IN UINT32  Seconds
+  )
+{
+  // Sleep clock = 32768 Hz on MSM8953. Used ONLY around MMU enable so a CPU hard-lock recovers cleanly.
+  UINT32 Ticks = Seconds * 32768U;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_EN_REG       = 0;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_RST_REG      = 1;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_BARK_VAL_REG = Ticks + 32768U;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_BITE_VAL_REG = Ticks;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_RST_REG      = 1;
+  *(volatile UINT32 *)(UINTN)APCS_WDOG_EN_REG       = 1;
+  MemoryFence ();
+}
+
+STATIC
+VOID
 FreezeForever (
   IN CONST CHAR8  *Reason,
   IN EFI_STATUS   Status
@@ -246,10 +263,11 @@ PrePiMain(
          (UINT32)ArmGetPhysicalAddressBits (),
          UsbOk ? 1U : 0U));
 
-  // Give USB host ~2.5s to enumerate CDC-ACM Virtual COM Port and optionally break into live monitor
+  // Give USB host up to 4s to enumerate CDC-ACM Virtual COM Port, then 3s to break into live monitor
   if (UsbOk) {
-    DEBUG((EFI_D_ERROR, "USB CDC-ACM live (VID=0x1209 PID=0x8953). Waiting 2.5s for host...\n"));
-    for (UINTN ms = 0; ms < 2500; ms++) {
+    UINTN ReadyTicks = 0;
+    DEBUG((EFI_D_ERROR, "USB CDC-ACM live (VID=0x1209 PID=0x8953). Waiting for host...\n"));
+    for (UINTN ms = 0; ms < 7000; ms++) {
       PetAndDisableWdt ();
       Dwc3UsbSerialPoll ();
       if (Dwc3UsbSerialRxAvailable ()) {
@@ -257,6 +275,14 @@ PrePiMain(
         Dwc3UsbSerialRead (&Key, 1);
         DEBUG((EFI_D_ERROR, "Host key 0x%02x received -> entering live monitor!\n", Key));
         Dwc3UsbDebugMonitor ("PrePi Pre-MMU Break", TRUE);
+        break;
+      }
+      if (Dwc3UsbSerialIsReady ()) {
+        ReadyTicks++;
+        if (ReadyTicks >= 3000) {
+          break;
+        }
+      } else if (ms >= 3500) {
         break;
       }
       MicroSecondDelay (1000);
@@ -330,18 +356,24 @@ PrePiMain(
 
     // Sanity check PrePi AllocatePages before ArmConfigureMmu
     TestPage = AllocatePages (1);
-    DEBUG((EFI_D_ERROR, "Pre-MMU TestPage=%p, flushing caches before ArmConfigureMmu (%u descs)...\n",
+    DEBUG((EFI_D_ERROR, "Pre-MMU TestPage=%p, calling ArmConfigureMmu (%u descs, XPU regions unmapped)...\n",
            TestPage, (UINT32)Index));
     if (TestPage != NULL) {
       *(volatile UINT64 *)TestPage = 0x1122334455667788ULL;
       DEBUG((EFI_D_ERROR, "TestPage readback=0x%016lx\n", *(volatile UINT64 *)TestPage));
     }
 
-    // Ensure D-cache is completely invalidated before MMU+D-cache enable
-    ArmInvalidateDataCache ();
+    // Flush USB output before MMU switch and arm 20s WDT safety net ONLY across ArmConfigureMmu
+    Dwc3UsbSerialPoll ();
     MemoryFence ();
+    ArmWdtSafetyNet (20);
 
     Status = ArmConfigureMmu(MemoryDescriptor, &TranslationTableBase, &TranslationTableSize);
+
+    // Immediately disable WDT once MMU is alive so debugging never auto-reboots
+    PetAndDisableWdt ();
+    Dwc3UsbSerialPoll ();
+
     DEBUG((EFI_D_ERROR, "MMU Configured: %r! TTBR0=%p Size=0x%lx SCTLR=0x%016lx\n",
            Status, TranslationTableBase, (UINT64)TranslationTableSize, (UINT64)ArmReadSctlr ()));
     if (EFI_ERROR(Status)) {
