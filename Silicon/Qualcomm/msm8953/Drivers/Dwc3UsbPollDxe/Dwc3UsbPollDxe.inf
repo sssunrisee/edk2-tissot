@@ -1,0 +1,30 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Dwc3UsbPollDxe
+  FILE_GUID                      = 6C3A41E9-8F52-4A7B-B091-2D8F74C89532
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = Dwc3UsbPollDxeEntryPoint
+
+[Sources]
+  Dwc3UsbPollDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  Dwc3UsbSerialLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiTimerArchProtocolGuid
+
+[Guids]
+  gEfiEventExitBootServicesGuid
+
+[Depex]
+  gEfiTimerArchProtocolGuid

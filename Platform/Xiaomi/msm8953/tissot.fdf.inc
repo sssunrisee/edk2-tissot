@@ -1,5 +1,8 @@
 // per-device BSP DXEs
 
+// Continuous 100Hz Live USB CDC-ACM Polling + Ctrl+] Debug Monitor Break Driver
+INF Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf
+
 // ACPI Tables
 FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
   SECTION RAW = Silicon/Qualcomm/msm8953/AcpiTables/DSDT/DSDT.aml

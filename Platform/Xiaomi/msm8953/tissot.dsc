@@ -36,10 +36,16 @@
   gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"tissot"
 
 [LibraryClasses.common]
-  # Anti-reboot debug trap: intercept all ResetSystem calls and freeze with diagnostics
+  # Anti-reboot debug trap: intercept all ResetSystem calls and freeze in Live USB Monitor
   HwResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
   ResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
+  # Route ASSERTs and DXE Exceptions directly to Live USB Debug Monitor (never dead-loop USB)
+  DebugLib|Silicon/Qualcomm/msm8953/Library/UsbDebugLibSerialPort/UsbDebugLibSerialPort.inf
+  DefaultExceptionHandlerLib|Silicon/Qualcomm/msm8953/Library/UsbDefaultExceptionHandlerLib/UsbDefaultExceptionHandlerLib.inf
 
 [LibraryClasses.common.DXE_RUNTIME_DRIVER]
   HwResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
   ResetSystemLib|Silicon/Qualcomm/msm8953/Library/DebugResetSystemLib/DebugResetSystemLib.inf
+
+[Components.common]
+  Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf

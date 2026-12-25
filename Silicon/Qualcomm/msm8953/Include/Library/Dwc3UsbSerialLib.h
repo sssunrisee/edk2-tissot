@@ -49,6 +49,13 @@ Dwc3UsbSerialIsReady (
   VOID
   );
 
+// Peeks RX ring for Ctrl+] (0x1D) live debug break hotkey; consumes it and returns TRUE if found.
+BOOLEAN
+EFIAPI
+Dwc3UsbSerialConsumeBreak (
+  VOID
+  );
+
 // Interactive live USB debug monitor (accepts commands: help, regs, md, mw, log, go, reboot).
 // If AllowContinue is TRUE, typing 'go' returns; otherwise stays halted safely (no auto-reboot).
 VOID

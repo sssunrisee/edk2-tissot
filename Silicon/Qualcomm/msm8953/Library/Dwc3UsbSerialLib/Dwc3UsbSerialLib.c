@@ -160,6 +160,7 @@ typedef struct {
   volatile UINT32  RxTail;
   volatile UINT32  GsnpsId;
   volatile UINT32  ResetCount;
+  volatile UINT32  InPoll;
   CDC_LINE_CODING  LineCoding;
   UINT8            Pad0[1];
   UINT8            TxRing[DWC3_TX_RING_SIZE];
@@ -653,13 +654,15 @@ Dwc3HandleSetup (
     MemoryFence ();
     Dwc3StartTrb (PHY_EP0_IN, TRB_IDX_EP0_DATA, DMA_EP0_DATA_ADDR, RespLen, TRBCTL_CONTROL_DATA);
   } else if (RecvData) {
-    if (RespLen > 64) {
-      RespLen = 64;
+    // Synopsys DWC3 requires EP0 OUT TRB length to be a multiple of MaxPacketSize (64 bytes).
+    UINT32 OutLen = (RespLen <= 64U) ? 64U : ((RespLen + 63U) & ~63U);
+    if (OutLen > 256U) {
+      OutLen = 256U;
     }
     St->Ep0ThreeStage = 1;
     St->Ep0DataIsIn   = 0;
     St->Ep0State      = EP0_STATE_DATA_OUT;
-    Dwc3StartTrb (PHY_EP0_OUT, TRB_IDX_EP0_DATA, DMA_EP0_DATA_ADDR, RespLen, TRBCTL_CONTROL_DATA);
+    Dwc3StartTrb (PHY_EP0_OUT, TRB_IDX_EP0_DATA, DMA_EP0_DATA_ADDR, OutLen, TRBCTL_CONTROL_DATA);
   } else {
     // 2-stage control transfer: Status IN on EP0 IN
     St->Ep0ThreeStage = 0;
@@ -729,6 +732,11 @@ Dwc3UsbSerialPoll (
   if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
     return;
   }
+
+  if (St->InPoll) {
+    return;
+  }
+  St->InPoll = 1;
 
   Count = MmioRead32 (DWC3_GEVNTCOUNT0) & 0xFFFCU;
   Processed = 0;
@@ -815,6 +823,7 @@ Dwc3UsbSerialPoll (
   }
 
   Dwc3KickBulkIn ();
+  St->InPoll = 0;
 }
 
 BOOLEAN
@@ -937,6 +946,32 @@ Dwc3UsbSerialIsReady (
 {
   DWC3_SHARED_STATE  *St = GetState ();
   return (St->Magic == DWC3_SHARED_MAGIC && St->HardwareOk && St->Configured);
+}
+
+BOOLEAN
+EFIAPI
+Dwc3UsbSerialConsumeBreak (
+  VOID
+  )
+{
+  DWC3_SHARED_STATE  *St = GetState ();
+  UINT32             Idx;
+
+  if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
+    return FALSE;
+  }
+
+  Dwc3UsbSerialPoll ();
+
+  Idx = St->RxTail;
+  while (Idx != St->RxHead) {
+    if (St->RxRing[Idx] == 0x1DU) { // Ctrl+]
+      St->RxTail = (Idx + 1U) % DWC3_RX_RING_SIZE;
+      return TRUE;
+    }
+    Idx = (Idx + 1U) % DWC3_RX_RING_SIZE;
+  }
+  return FALSE;
 }
 
 UINTN

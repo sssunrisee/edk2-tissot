@@ -1,0 +1,28 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = UsbDefaultExceptionHandlerLib
+  FILE_GUID                      = 4B9C1A72-5E10-4D31-9B4A-7E22C9889531
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = DefaultExceptionHandlerLib|DXE_CORE DXE_DRIVER
+
+[Sources.common]
+  UsbDefaultExceptionHandlerLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ArmPkg/ArmPkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  PrintLib
+  PeCoffGetEntryPointLib
+  SerialPortLib
+  UefiLib
+  Dwc3UsbSerialLib
+
+[Guids]
+  gEfiDebugImageInfoTableGuid
