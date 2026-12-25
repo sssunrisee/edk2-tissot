@@ -251,6 +251,15 @@ SimpleFbDxeInitialize(
 
   ASSERT_EFI_ERROR(Status);
 
-  DEBUG((EFI_D_ERROR, "SimpleFbDxe: GOP installed (%ux%u @ 0x%lx): %r\n", MipiFrameBufferWidth, MipiFrameBufferHeight, (UINT64)FrameBufferAddress, Status));
+    if (!EFI_ERROR(Status)) {
+    // Hand off clean framebuffer ownership to GOP (FBCON_SHARED_STATE.Flags at offset +24)
+    volatile UINT64 *SharedMagic = (volatile UINT64 *)(UINTN)(FrameBufferAddress + FrameBufferSize);
+    volatile UINT32 *SharedFlags = (volatile UINT32 *)(UINTN)(FrameBufferAddress + FrameBufferSize + 24);
+    if (*SharedMagic == 0x544953534F54434FULL) {
+      *SharedFlags |= 1U;
+      WriteBackDataCacheRange((VOID *)(UINTN)(FrameBufferAddress + FrameBufferSize), 32);
+    }
+  }
+  DEBUG((EFI_D_ERROR, "SimpleFbDxe: GOP installed (%ux%u @ 0x%lx): %r (GOP owns FB)\n", MipiFrameBufferWidth, MipiFrameBufferHeight, (UINT64)FrameBufferAddress, Status));
   return Status;
 }

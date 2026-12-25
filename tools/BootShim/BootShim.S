@@ -79,7 +79,13 @@ _Start:
 	str	w11, [x7, #8]		/* size = 17 */
 	dsb	sy
 
-	/* 2. Zero shared console state at 0x907E9000 (1080x1920x4) and 0x9042C000 (720x1520x4) */
+	/* 2. Save aboot's FDT pointer (x0) into PcdDeviceTreeStore (0x83300000) */
+	movz	x7, #0x0000
+	movk	x7, #0x8330, lsl #16
+	str	x0, [x7]
+	dsb	sy
+
+	/* 2b. Zero shared console state at 0x907E9000 (1080x1920x4) and 0x9042C000 (720x1520x4) */
 	movz	x7, #0x9000
 	movk	x7, #0x907E, lsl #16
 	stp	xzr, xzr, [x7, #0]

@@ -64,6 +64,5 @@
 [Guids]
 
 [Depex]
-  gEfiSmbiosProtocolGuid AND
-  gKernelFdtProtocolGuid
+  gEfiSmbiosProtocolGuid
 

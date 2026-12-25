@@ -458,6 +458,14 @@ SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
   RamoopsAppend(Buffer, NumberOfBytes);
   Dwc3UsbSerialWrite(Buffer, NumberOfBytes);
 
+  // Once SimpleFbDxe installs GOP (Flags bit 0 = 1), let GOP own the screen cleanly
+  // while all debug & UEFI Shell serial traffic continues streaming over USB + ramoops.
+  if (GetSharedState()->Magic == FBCON_SHARED_MAGIC && (GetSharedState()->Flags & 1U) != 0) {
+    if (InterruptState)
+      ArmEnableInterrupts();
+    return NumberOfBytes;
+  }
+
   // Always resync shared cursor so multiple DXE modules never overwrite each other
   SyncFromShared();
 
