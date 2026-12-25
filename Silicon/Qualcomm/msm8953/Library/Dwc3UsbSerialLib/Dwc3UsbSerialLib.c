@@ -1187,12 +1187,26 @@ Dwc3UsbDebugMonitor (
         return;
       } else if (AsciiStrCmp (Line, "reboot") == 0) {
         UINTN Arg0 = 0x84000009ULL; // PSCI SYSTEM_RESET
-        UsbPrintf ("Issuing PSCI SYSTEM_RESET...\r\n");
+        UsbPrintf ("Issuing MSM8953 hardware reset (APCS WDT + PS_HOLD)...\r\n");
         for (UINTN w = 0; w < 500; w++) {
           Dwc3UsbSerialPoll ();
           MicroSecondDelay (100);
         }
+        // 1. Trigger immediate APCS Watchdog bite (~1 ms @ 32.768 kHz) - works reliably on MSM8953
+        MmioWrite32 (APCS_WDOG_EN_REG, 0);
+        MmioWrite32 (APCS_WDOG_RST_REG, 1);
+        MmioWrite32 (APCS_WDOG_BARK_VAL_REG, 64);
+        MmioWrite32 (APCS_WDOG_BITE_VAL_REG, 32);
+        MmioWrite32 (APCS_WDOG_RST_REG, 1);
+        MmioWrite32 (APCS_WDOG_EN_REG, 1);
+        MemoryFence ();
+        // 2. Also pull MPM2 PS_HOLD (0x004AB000) low and fall back to PSCI
+        MmioWrite32 (0x004AB000ULL, 0);
+        MemoryFence ();
         ArmCallSmc0 (Arg0, NULL, NULL, NULL);
+        for (;;) {
+          CpuPause ();
+        }
       } else if (Line[0] == 'm' && Line[1] == 'd' && Line[2] == ' ') {
         CHAR8  *p    = &Line[3];
         UINT64 Addr  = ParseHexU64 (p);
