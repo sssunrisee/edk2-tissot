@@ -17,6 +17,8 @@
   BaseLib
   DebugLib
   Dwc3UsbSerialLib
+  IoLib
+  TimerLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
 
