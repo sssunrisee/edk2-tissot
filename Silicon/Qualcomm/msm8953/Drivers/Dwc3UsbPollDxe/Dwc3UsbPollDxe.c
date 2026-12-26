@@ -126,6 +126,9 @@ Dwc3UsbExitBootServicesCallback (
     mUsbPollTimerEvent = NULL;
   }
 
+  DEBUG ((DEBUG_ERROR, "Dwc3UsbPollDxe: ExitBootServices -> switching DWC3 to xHCI Host\n"));
+  Dwc3UsbSerialPoll ();
+
   // Cleanly disconnect UEFI CDC-ACM gadget and switch DWC3 GCTL.PRTCAPDIR to Host (1)
   // so Windows ARM64 usbxhci.sys (PNP0D10 @ 0x07000000) can immediately drive USB OTG Host.
   // Linux dwc3-qcom reinitializes GCTL on probe regardless.

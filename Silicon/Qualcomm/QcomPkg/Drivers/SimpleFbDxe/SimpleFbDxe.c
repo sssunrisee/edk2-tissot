@@ -382,17 +382,11 @@ SimpleFbDxeInitialize(
 
   UINT32 PhysFbSize = mPhysWidth * mPhysHeight * VNBYTES(VIDEO_BPP32);
 
-  // Mode 0: Crisp anti-aliased 1.5x (720x1280 -> 1080x1920), Mode 1: Native 1080x1920 @ 0x90000000
-  if ((mPhysWidth % 3) == 0 && (mPhysHeight % 3) == 0 && mPhysWidth >= 1080) {
-    mScaledWidth  = (mPhysWidth * 2) / 3;
-    mScaledHeight = (mPhysHeight * 2) / 3;
-    UINTN ShadowSize = (UINTN)mScaledWidth * (UINTN)mScaledHeight * VNBYTES(VIDEO_BPP32);
-    mShadowFb = AllocatePages(EFI_SIZE_TO_PAGES(ShadowSize));
-    if (mShadowFb != NULL) {
-      ZeroMem(mShadowFb, ShadowSize);
-      mHasScaleMode = TRUE;
-    }
-  }
+  // Always expose Native 1:1 physical 1080x1920 @ 0x90000000 as Mode 0!
+  // Windows bootmgfw/winload/BasicDisplay writes directly to FrameBufferBase after
+  // ExitBootServices() (without calling Gop->Blt), so a RAM shadow buffer causes
+  // an invisible black screen once Windows boots.
+  mHasScaleMode = FALSE;
 
   if (mDisplay.Mode == NULL) {
     Status = gBS->AllocatePool(

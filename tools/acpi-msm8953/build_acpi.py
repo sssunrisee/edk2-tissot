@@ -53,9 +53,9 @@ def build_madt() -> bytes:
         struct.pack_into("<I", gicc, 20, 23)         # Performance Interrupt GSIV (PPI 7 -> 23)
         struct.pack_into("<Q", gicc, 24, 0)          # Parked Address (0 for PSCI)
         struct.pack_into("<Q", gicc, 32, 0x0B002000) # GICC Physical Base Address
-        struct.pack_into("<Q", gicc, 40, 0x0B004000) # GICV Physical Base Address
-        struct.pack_into("<Q", gicc, 48, 0x0B001000) # GICH Physical Base Address
-        struct.pack_into("<I", gicc, 56, 25)         # VGIC Maintenance Interrupt (PPI 9 -> 25)
+        struct.pack_into("<Q", gicc, 40, 0)          # GICV (0 in Non-Secure EL1)
+        struct.pack_into("<Q", gicc, 48, 0)          # GICH (0 in Non-Secure EL1)
+        struct.pack_into("<I", gicc, 56, 0)          # VGIC Maintenance Interrupt (0 in EL1)
         struct.pack_into("<Q", gicc, 60, 0)          # GICR Base (0 for GICv2)
         struct.pack_into("<Q", gicc, 68, mpidr)      # MPIDR
         gicc[76] = 0                                 # Processor Power Efficiency Class
