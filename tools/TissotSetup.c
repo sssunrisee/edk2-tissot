@@ -11,6 +11,10 @@
 #include <newdev.h>
 #include <stdio.h>
 
+#ifndef MAX_CLASS_NAME_LEN
+#define MAX_CLASS_NAME_LEN 32
+#endif
+
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "newdev.lib")
 
