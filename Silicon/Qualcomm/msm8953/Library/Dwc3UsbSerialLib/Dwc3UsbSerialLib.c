@@ -966,10 +966,15 @@ Dwc3UsbSerialConsumeBreak (
 {
   DWC3_SHARED_STATE  *St = GetState ();
   UINT32             Idx;
+  BOOLEAN            IrqState;
+  BOOLEAN            Found = FALSE;
 
   if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
     return FALSE;
   }
+
+  IrqState = ArmGetInterruptState ();
+  ArmDisableInterrupts ();
 
   Dwc3UsbSerialPoll ();
 
@@ -977,11 +982,16 @@ Dwc3UsbSerialConsumeBreak (
   while (Idx != St->RxHead) {
     if (St->RxRing[Idx] == 0x1DU) { // Ctrl+]
       St->RxTail = (Idx + 1U) % DWC3_RX_RING_SIZE;
-      return TRUE;
+      Found = TRUE;
+      break;
     }
     Idx = (Idx + 1U) % DWC3_RX_RING_SIZE;
   }
-  return FALSE;
+
+  if (IrqState) {
+    ArmEnableInterrupts ();
+  }
+  return Found;
 }
 
 UINTN
@@ -993,6 +1003,7 @@ Dwc3UsbSerialWrite (
 {
   DWC3_SHARED_STATE  *St = GetState ();
   UINTN              i;
+  BOOLEAN            IrqState;
 
   if (Buffer == NULL || NumberOfBytes == 0) {
     return 0;
@@ -1000,6 +1011,9 @@ Dwc3UsbSerialWrite (
   if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
     return 0;
   }
+
+  IrqState = ArmGetInterruptState ();
+  ArmDisableInterrupts ();
 
   for (i = 0; i < NumberOfBytes; i++) {
     UINT32 NextHead = (St->TxHead + 1U) % DWC3_TX_RING_SIZE;
@@ -1020,6 +1034,10 @@ Dwc3UsbSerialWrite (
   }
 
   Dwc3UsbSerialPoll ();
+
+  if (IrqState) {
+    ArmEnableInterrupts ();
+  }
   return NumberOfBytes;
 }
 
@@ -1046,15 +1064,24 @@ Dwc3UsbSerialRead (
 {
   DWC3_SHARED_STATE  *St = GetState ();
   UINTN              Got = 0;
+  BOOLEAN            IrqState;
 
-  Dwc3UsbSerialPoll ();
   if (Buffer == NULL || NumberOfBytes == 0 || St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
     return 0;
   }
 
+  IrqState = ArmGetInterruptState ();
+  ArmDisableInterrupts ();
+
+  Dwc3UsbSerialPoll ();
+
   while (Got < NumberOfBytes && St->RxHead != St->RxTail) {
     Buffer[Got++] = St->RxRing[St->RxTail];
     St->RxTail    = (St->RxTail + 1U) % DWC3_RX_RING_SIZE;
+  }
+
+  if (IrqState) {
+    ArmEnableInterrupts ();
   }
   return Got;
 }
