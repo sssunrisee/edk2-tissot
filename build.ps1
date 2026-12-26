@@ -6,7 +6,11 @@ $wdkX64Pkg   = (Get-ChildItem "$PSScriptRoot\packages" -Directory -Filter "Micro
 
 $wdkRoot     = Join-Path $wdkArm64Pkg "c"
 $incVer      = (Get-ChildItem "$wdkRoot\Include" -Directory | Where-Object { $_.Name -like "10.*" } | Sort-Object Name -Descending)[0].Name
-$kmdfVer     = (Get-ChildItem "$wdkRoot\Include\wdf\kmdf" -Directory | Sort-Object Name -Descending)[0].Name
+# Pick KMDF 1.31 (or 1.15) so drivers load on Windows 11 22H2 (22621) AND 24H2!
+$kmdfAvail   = Get-ChildItem "$wdkRoot\Include\wdf\kmdf" -Directory | Select-Object -ExpandProperty Name
+if ($kmdfAvail -contains "1.31") { $kmdfVer = "1.31" }
+elseif ($kmdfAvail -contains "1.15") { $kmdfVer = "1.15" }
+else { $kmdfVer = ($kmdfAvail | Sort-Object)[0] }
 $kmdfParts   = $kmdfVer.Split(".")
 $kmdfMaj     = $kmdfParts[0]
 $kmdfMin     = $kmdfParts[1]
@@ -48,8 +52,8 @@ function Build-KmdfDriver {
     $sys = Join-Path $outSub "$Name.sys"
 
     $clArgs = @(
-        "/nologo", "/kernel", "/W3", "/O2", "/GS", "/Zi", "/c",
-        "/D_ARM64_", "/DARM64", "/D_KERNEL_MODE",
+        "/nologo", "/kernel", "/W3", "/O2", "/GS-", "/Zi", "/c",
+        "/D_ARM64_", "/DARM64",
         "/DKMDF_VERSION_MAJOR=$kmdfMaj", "/DKMDF_VERSION_MINOR=$kmdfMin",
         "/DNTDDI_VERSION=0x0A00000C", "/D_WIN32_WINNT=0x0A00",
         "/DPOOL_NX_OPTIN=1", "/DPOOL_ZERO_DOWN_LEVEL_SUPPORT=1",
@@ -66,8 +70,20 @@ function Build-KmdfDriver {
         "$kmLib\ntoskrnl.lib",
         "$kmLib\hal.lib",
         "$kmLib\wmilib.lib",
+        "$kmLib\libcntpr.lib",
         "$kmLib\BufferOverflowFastFailK.lib"
     )
+    # Find ARM64 runtime / interlocked / security cookie helper libs in WDK/MSVC
+    foreach ($cand in @("$kmLib\arm64rt.lib", "$kmLib\BufferOverflowK.lib", "$kmLib\wdm.lib", "$kmLib\ntstrsafe.lib")) {
+        if (Test-Path $cand) { $libs += $cand }
+    }
+    $msvcArm64Lib = ($env:LIB -split ";" | Where-Object { $_ -like "*MSVC*\lib\ARM64" } | Select-Object -First 1)
+    if ($msvcArm64Lib) {
+        Write-Host "MSVC ARM64 Libs: $msvcArm64Lib"
+        foreach ($cand in @("$msvcArm64Lib\arm64rt.lib", "$msvcArm64Lib\libvcruntime.lib")) {
+            if (Test-Path $cand) { $libs += $cand }
+        }
+    }
     foreach ($el in $ExtraLibs) {
         $libs += "$kmLib\$el"
     }
