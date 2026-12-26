@@ -961,16 +961,19 @@ ProbeMicroSdSdcc2 (
             CdGpio, Status, Err));
     return;
   }
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 CMD8 OK! R7=0x%08x\n", Resp[0]));
 
-  // ACMD41 loop (up to ~500 ms)
+  // ACMD41 loop (up to ~1000 ms for slow SDXC cards)
   Resp[0] = 0;
-  for (UINTN t = 0; t < 100; t++) {
+  for (UINTN t = 0; t < 200; t++) {
     Status = SdhciSendCmd (SDCC2_HC_BASE, 55, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
     if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 CMD55 failed on try %u: %r (err=0x%04x)\n", (UINT32)t, Status, Err));
       return;
     }
     Status = SdhciSendCmd (SDCC2_HC_BASE, 41, 0x40FF8000U, CMD_RESP_48, 0, 0, Resp, &Err);
     if (Status == EFI_TIMEOUT) {
+      DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 ACMD41 HW timeout on try %u\n", (UINT32)t));
       return;
     }
     if (!EFI_ERROR (Status) && (Resp[0] & (1U << 31)) != 0) {
@@ -980,32 +983,49 @@ ProbeMicroSdSdcc2 (
     MicroSecondDelay (5000);
   }
   if (EFI_ERROR (Status) || (Resp[0] & (1U << 31)) == 0) {
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) ACMD41 timeout\n"));
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 ACMD41 failed: %r (err=0x%04x OCR=0x%08x)\n", Status, Err, Resp[0]));
+    return;
+  }
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 ACMD41 OK! OCR=0x%08x HighCap=%u\n", Resp[0], HighCap ? 1U : 0U));
+
+  // CMD2 (CID) with R2 CRC fallback -> CMD3 (publish RCA) -> CMD9 (CSD for exact capacity)
+  Status = SdhciSendCmd (SDCC2_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status) && Err == 0x0002U) {
+    Status = SdhciSendCmd (SDCC2_HC_BASE, 2, 0, CMD_RESP_136, 0, 0, Resp, &Err);
+  }
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 CMD2 failed: %r (err=0x%04x)\n", Status, Err));
     return;
   }
 
-  // CMD2 (CID) -> CMD3 (publish RCA) -> CMD9 (CSD for exact capacity)
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, NULL))) {
-    return;
-  }
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 3, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
+  Status = SdhciSendCmd (SDCC2_HC_BASE, 3, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 CMD3 failed: %r (err=0x%04x)\n", Status, Err));
     return;
   }
   Rca = (UINT16)(Resp[0] >> 16);
 
-  if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 9, ((UINT32)Rca) << 16, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, NULL))) {
+  Status = SdhciSendCmd (SDCC2_HC_BASE, 9, ((UINT32)Rca) << 16, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status) && Err == 0x0002U) {
+    Status = SdhciSendCmd (SDCC2_HC_BASE, 9, ((UINT32)Rca) << 16, CMD_RESP_136, 0, 0, Resp, &Err);
+  }
+  if (!EFI_ERROR (Status)) {
+    // SDHCI R2 responses are shifted right by 8 bits (CRC7+stop stripped):
+    //   CSD[127:126] = Resp[3][23:22], CSDv2 C_SIZE[69:48] = Resp[1][29:8]
     UINT32 CsdStruct = (Resp[3] >> 22) & 0x03U;
     if (CsdStruct == 1) {
-      UINT64 CSize = (((UINT64)(Resp[2] & 0x3FU)) << 16) | (((UINT64)Resp[1] >> 16) & 0xFFFFULL);
+      UINT64 CSize = ((UINT64)Resp[1] >> 8) & 0x3FFFFFULL;
       Sectors = (CSize + 1ULL) * 1024ULL;
     }
   }
   if (Sectors == 0) {
-    Sectors = 31116288ULL; // Safe 16GB fallback
+    Sectors = 61067264ULL; // Safe 32GB fallback
   }
 
   // CMD7 (SELECT_CARD)
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
+  Status = SdhciSendCmd (SDCC2_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2 CMD7 failed: %r (err=0x%04x)\n", Status, Err));
     return;
   }
 
@@ -1015,13 +1035,23 @@ ProbeMicroSdSdcc2 (
   if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 55, ((UINT32)Rca) << 16, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
     if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 6, 2, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
       MmioWrite8 (SDCC2_HC_BASE + SDHCI_HOST_CONTROL, 0x02); // 4-bit width
+      MicroSecondDelay (500);
     }
   }
 
   ZeroMem (TestBuf, sizeof (TestBuf));
   Status = SdhciPioTransfer (SDCC2_HC_BASE, 17, 0, 1, FALSE, TestBuf);
-  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) LBA0 test: %r (sig=%02x %02x)\n",
-          Status, TestBuf[510], TestBuf[511]));
+  if (EFI_ERROR (Status) && (MmioRead8 (SDCC2_HC_BASE + SDHCI_HOST_CONTROL) & 0x02) != 0) {
+    // Fallback cleanly to 1-bit width if 4-bit had any timing error
+    if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 55, ((UINT32)Rca) << 16, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
+      SdhciSendCmd (SDCC2_HC_BASE, 6, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL);
+    }
+    MmioWrite8 (SDCC2_HC_BASE + SDHCI_HOST_CONTROL, 0x00);
+    Status = SdhciPioTransfer (SDCC2_HC_BASE, 17, 0, 1, FALSE, TestBuf);
+  }
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) LBA0 test: %r (sig=%02x %02x Bus=%ubit)\n",
+          Status, TestBuf[510], TestBuf[511],
+          (MmioRead8 (SDCC2_HC_BASE + SDHCI_HOST_CONTROL) & 0x02) ? 4U : 1U));
   if (EFI_ERROR (Status)) {
     return;
   }

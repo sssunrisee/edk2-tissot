@@ -378,14 +378,35 @@ DoHardwareShutdown (
   }
 }
 
+STATIC
+MSM_REBOOT_MODE
+ReadPendingImemMode (
+  VOID
+  )
+{
+  UINT32           Cur  = MmioRead32 (MSM8953_IMEM_RESTART_REG);
+  MSM_REBOOT_MODE  Mode = { PON_MODE_NORMAL, RESTART_REASON_NORMAL };
+
+  if (Cur == RESTART_REASON_BOOTLOADER) {
+    Mode.PonMode    = PON_MODE_BOOTLOADER;
+    Mode.ImemReason = RESTART_REASON_BOOTLOADER;
+  } else if (Cur == RESTART_REASON_RECOVERY) {
+    Mode.PonMode    = PON_MODE_RECOVERY;
+    Mode.ImemReason = RESTART_REASON_RECOVERY;
+  } else if (Cur == RESTART_REASON_EDL) {
+    Mode.PonMode    = PON_MODE_EDL;
+    Mode.ImemReason = RESTART_REASON_EDL;
+  }
+  return Mode;
+}
+
 VOID
 EFIAPI
 ResetCold (
   VOID
   )
 {
-  MSM_REBOOT_MODE Mode = { PON_MODE_NORMAL, RESTART_REASON_NORMAL };
-  DoHardwareReboot (Mode);
+  DoHardwareReboot (ReadPendingImemMode ());
 }
 
 VOID
@@ -394,8 +415,7 @@ ResetWarm (
   VOID
   )
 {
-  MSM_REBOOT_MODE Mode = { PON_MODE_NORMAL, RESTART_REASON_NORMAL };
-  DoHardwareReboot (Mode);
+  DoHardwareReboot (ReadPendingImemMode ());
 }
 
 VOID
