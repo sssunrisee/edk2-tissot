@@ -118,11 +118,26 @@ Dwc3UsbExitBootServicesCallback (
   IN VOID       *Context
   )
 {
+  UINT32  Reg;
+
   if (mUsbPollTimerEvent != NULL) {
     gBS->SetTimer (mUsbPollTimerEvent, TimerCancel, 0);
     gBS->CloseEvent (mUsbPollTimerEvent);
     mUsbPollTimerEvent = NULL;
   }
+
+  // Cleanly disconnect UEFI CDC-ACM gadget and switch DWC3 GCTL.PRTCAPDIR to Host (1)
+  // so Windows ARM64 usbxhci.sys (PNP0D10 @ 0x07000000) can immediately drive USB OTG Host.
+  // Linux dwc3-qcom reinitializes GCTL on probe regardless.
+  Reg = *(volatile UINT32 *)(UINTN)0x0700C704ULL; // DWC3_DCTL
+  Reg &= ~(1U << 31);                             // Clear RUN_STOP
+  *(volatile UINT32 *)(UINTN)0x0700C704ULL = Reg;
+  MemoryFence ();
+
+  Reg = *(volatile UINT32 *)(UINTN)0x0700C110ULL; // DWC3_GCTL
+  Reg = (Reg & ~(3U << 12)) | (1U << 12);         // PRTCAPDIR = Host (1)
+  *(volatile UINT32 *)(UINTN)0x0700C110ULL = Reg;
+  MemoryFence ();
 }
 
 EFI_STATUS
