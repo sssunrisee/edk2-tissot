@@ -1,0 +1,38 @@
+name: Build Xiaomi Mi A1 Windows 11 ARM64 Drivers
+
+on:
+  push:
+    branches: [ win11-drivers ]
+  workflow_dispatch:
+
+jobs:
+  build-drivers:
+    name: Build & Sign ARM64 Drivers (Touch, Battery, PMIC)
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout driver sources
+        uses: actions/checkout@v4
+
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Install Microsoft WDK ARM64 + x64 (for inf2cat) via NuGet
+        run: |
+          nuget install Microsoft.Windows.WDK.ARM64 -OutputDirectory packages -NonInteractive
+          nuget install Microsoft.Windows.WDK.x64   -OutputDirectory packages -NonInteractive
+
+      - name: Setup MSVC Hostx64 -> ARM64 Toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - name: Compile & Sign ARM64 Drivers + Tools
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Upload TissotWin11Drivers Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TissotWin11Drivers-ARM64
+          path: dist/TissotWin11Drivers

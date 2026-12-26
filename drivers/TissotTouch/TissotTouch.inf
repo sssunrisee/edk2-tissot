@@ -1,0 +1,52 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = TissotTouch.cat
+DriverVer   = 12/26/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+TissotTouch.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = TissotTouch_Install, ROOT\TISSOT_TOUCH
+%DeviceDesc% = TissotTouch_Install, ACPI\TISS0001
+
+[TissotTouch_Install.NT]
+CopyFiles = TissotTouch_CopyFiles
+
+[TissotTouch_CopyFiles]
+TissotTouch.sys
+
+[TissotTouch_Install.NT.HW]
+AddReg = TissotTouch_HW_AddReg
+
+[TissotTouch_HW_AddReg]
+HKR,,"LowerFilters",0x00010008,"vhf"
+
+[TissotTouch_Install.NT.Services]
+AddService = TissotTouch, 0x00000002, TissotTouch_Service
+
+[TissotTouch_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %13%\TissotTouch.sys
+
+[Strings]
+ManufacturerName = "Tissot WOA Project"
+DiskName         = "Xiaomi Mi A1 Touch & Buttons Driver Disk"
+DeviceDesc       = "Xiaomi Mi A1 FocalTech FT5406 Touchscreen & Buttons"
+ServiceDesc      = "Xiaomi Mi A1 Touchscreen & Buttons Service"

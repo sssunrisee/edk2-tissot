@@ -1,0 +1,46 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Battery
+ClassGuid   = {72631e54-78a4-11d0-bcf7-00aa00b7b32a}
+Provider    = %ManufacturerName%
+CatalogFile = TissotBattery.cat
+DriverVer   = 12/26/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+TissotBattery.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = TissotBattery_Install, ROOT\TISSOT_BATTERY
+%DeviceDesc% = TissotBattery_Install, ACPI\TISS0002
+
+[TissotBattery_Install.NT]
+CopyFiles = TissotBattery_CopyFiles
+
+[TissotBattery_CopyFiles]
+TissotBattery.sys
+
+[TissotBattery_Install.NT.Services]
+AddService = TissotBattery, 0x00000002, TissotBattery_Service
+
+[TissotBattery_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %13%\TissotBattery.sys
+
+[Strings]
+ManufacturerName = "Tissot WOA Project"
+DiskName         = "Xiaomi Mi A1 Battery Driver Disk"
+DeviceDesc       = "Xiaomi Mi A1 PMI8950 Fuel Gauge Battery"
+ServiceDesc      = "Xiaomi Mi A1 Battery Miniclass Service"

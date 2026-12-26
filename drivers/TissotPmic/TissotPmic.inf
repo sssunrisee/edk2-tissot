@@ -1,0 +1,46 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = TissotPmic.cat
+DriverVer   = 12/26/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+TissotPmic.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = TissotPmic_Install, ROOT\TISSOT_PMIC
+%DeviceDesc% = TissotPmic_Install, ACPI\TISS0003
+
+[TissotPmic_Install.NT]
+CopyFiles = TissotPmic_CopyFiles
+
+[TissotPmic_CopyFiles]
+TissotPmic.sys
+
+[TissotPmic_Install.NT.Services]
+AddService = TissotPmic, 0x00000002, TissotPmic_Service
+
+[TissotPmic_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %13%\TissotPmic.sys
+
+[Strings]
+ManufacturerName = "Tissot WOA Project"
+DiskName         = "Xiaomi Mi A1 PMIC Control Driver Disk"
+DeviceDesc       = "Xiaomi Mi A1 PMI8950 Backlight, Haptics, Thermal & Sensors"
+ServiceDesc      = "Xiaomi Mi A1 PMIC Hardware Control Service"
