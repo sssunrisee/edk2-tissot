@@ -150,10 +150,15 @@ depmod -a "$KVER" || true
 update-initramfs -c -k "$KVER"
 cp "/boot/initrd.img-$KVER" /boot/initrd.img
 
-# Install standalone removable ARM64 GRUB EFI binary that dynamically loads /boot/grub.cfg from TISSOT-ESP
+# Install standalone removable ARM64 GRUB EFI binary that keeps (memdisk) modules intact
+# and automatically loads /boot/grub.cfg from TISSOT-ESP!
 cat > /tmp/embed-grub.cfg <<'EMBED_EOF'
+insmod part_gpt
+insmod fat
+insmod search
+insmod search_label
+insmod configfile
 search --no-floppy --label --set=root TISSOT-ESP
-set prefix=($root)/boot
 configfile ($root)/boot/grub.cfg
 EMBED_EOF
 
