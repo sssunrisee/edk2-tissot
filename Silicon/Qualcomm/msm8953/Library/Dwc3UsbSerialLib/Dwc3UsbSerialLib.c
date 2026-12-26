@@ -890,9 +890,13 @@ Dwc3UsbSerialInit (
     return FALSE;
   }
 
-  // 3. Stop controller & perform device soft reset (DCTL.CSFTRST)
+  // 3. Soft-disconnect for 150ms so host xHCI cleanly sees disconnect from aboot/fastboot, then CSFTRST
   MmioWrite32 (DWC3_DCTL, MmioRead32 (DWC3_DCTL) & ~(1U << 31));
-  MicroSecondDelay (1000);
+  MemoryFence ();
+  for (Timeout = 0; Timeout < 150; Timeout++) {
+    KeepWdtOff ();
+    MicroSecondDelay (1000);
+  }
   MmioWrite32 (DWC3_DCTL, (1U << 30));
   for (Timeout = 0; Timeout < 1000; Timeout++) {
     if ((MmioRead32 (DWC3_DCTL) & (1U << 30)) == 0) {
@@ -1018,10 +1022,10 @@ Dwc3UsbSerialWrite (
   for (i = 0; i < NumberOfBytes; i++) {
     UINT32 NextHead = (St->TxHead + 1U) % DWC3_TX_RING_SIZE;
     if (NextHead == St->TxTail) {
-      // Ring full: poll briefly to drain if host is connected, else drop oldest byte
-      if (St->Configured) {
+      // Ring full: poll briefly ONLY if host terminal actively asserted DTR, else drop oldest byte with zero lag
+      if (St->Configured && St->DtrActive) {
         UINTN Spin;
-        for (Spin = 0; Spin < 500 && NextHead == St->TxTail; Spin++) {
+        for (Spin = 0; Spin < 25 && NextHead == St->TxTail; Spin++) {
           Dwc3UsbSerialPoll ();
         }
       }
@@ -1253,13 +1257,17 @@ Dwc3UsbDebugMonitor (
       } else if (AllowContinue && AsciiStrCmp (Line, "go") == 0) {
         UsbPrintf ("Continuing boot...\r\n");
         return;
-      } else if (AsciiStrCmp (Line, "reboot") == 0) {
-        UINTN Arg0 = 0x84000009ULL; // PSCI SYSTEM_RESET
-        UsbPrintf ("Issuing MSM8953 hardware reset (APCS WDT + PS_HOLD)...\r\n");
+      } else if (AsciiStrCmp (Line, "reboot") == 0 || AsciiStrCmp (Line, "fastboot") == 0) {
+        UINTN   Arg0   = 0x84000009ULL; // PSCI SYSTEM_RESET
+        UINT32  Reason = (Line[0] == 'f') ? 0x77665500U : 0x77665501U;
+        UsbPrintf ("Issuing MSM8953 hardware reset (reason=0x%08x)...\r\n", Reason);
         for (UINTN w = 0; w < 500; w++) {
           Dwc3UsbSerialPoll ();
           MicroSecondDelay (100);
         }
+        // Write Qualcomm MSM8953 IMEM restart reason (0x77665500 = fastboot)
+        MmioWrite32 (0x0860065CULL, Reason);
+        MemoryFence ();
         // 1. Trigger immediate APCS Watchdog bite (~1 ms @ 32.768 kHz) - works reliably on MSM8953
         MmioWrite32 (APCS_WDOG_EN_REG, 0);
         MmioWrite32 (APCS_WDOG_RST_REG, 1);

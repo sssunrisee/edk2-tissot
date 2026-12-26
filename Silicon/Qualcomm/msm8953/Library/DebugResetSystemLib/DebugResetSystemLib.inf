@@ -1,5 +1,6 @@
 ## @file
-#  Debug Anti-Reboot ResetSystemLib for Xiaomi Mi A1 (MSM8953).
+#  MSM8953 Hardware ResetSystemLib (with Watchdog Auto-Reboot Protection)
+#  for Xiaomi Mi A1 (tissot).
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -16,19 +17,23 @@
   DebugResetSystemLib.c
 
 [Packages]
+  ArmPkg/ArmPkg.dec
   MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   Silicon/Qualcomm/QcomPkg/QcomPkg.dec
   Silicon/Qualcomm/msm8953/msm8953.dec
 
 [LibraryClasses]
+  ArmSmcLib
   BaseLib
   CacheMaintenanceLib
   DebugLib
   Dwc3UsbSerialLib
+  IoLib
   PcdLib
   PrintLib
   SerialPortLib
+  TimerLib
 
 [FixedPcd]
   gQcomTokenSpaceGuid.PcdMipiFrameBufferAddress

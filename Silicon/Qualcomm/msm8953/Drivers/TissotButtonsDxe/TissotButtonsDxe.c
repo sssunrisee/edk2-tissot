@@ -42,14 +42,14 @@
 #define PON_RT_KPDPWR_BIT         (1U << 0) // Power button
 #define PON_RT_RESIN_BIT          (1U << 1) // Volume Down button
 
-#define POLL_INTERVAL_MS          20U
+#define POLL_INTERVAL_MS          10U
 #define KEY_QUEUE_SIZE            32U
 #define MAX_KEY_NOTIFIES          16U
 
-#define DEBOUNCE_TICKS            2U   // 40 ms
-#define REPEAT_DELAY_TICKS        22U  // 440 ms
-#define REPEAT_RATE_TICKS         9U   // 180 ms
-#define POWER_LONG_TICKS          32U  // 640 ms -> SCAN_ESC
+#define DEBOUNCE_TICKS            2U   // 20 ms
+#define REPEAT_DELAY_TICKS        30U  // 300 ms
+#define REPEAT_RATE_TICKS         9U   // 90 ms
+#define POWER_LONG_TICKS          60U  // 600 ms -> SCAN_ESC
 
 typedef struct {
   VENDOR_DEVICE_PATH        VendorDp;

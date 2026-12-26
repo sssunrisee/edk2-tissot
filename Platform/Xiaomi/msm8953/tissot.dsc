@@ -17,8 +17,8 @@
   GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT
 
 [PcdsFixedAtBuild.common]
-  # Full debug logging (ERROR | DISPATCH | INFO | FS | LOAD | WARN | INIT)
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800000CF
+  # Full error/warning/driver-load debug logging without noisy INFO spam
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000042
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0F
   gEfiMdeModulePkgTokenSpaceGuid.PcdImageProtectionPolicy|0x00000000
   gEfiMdeModulePkgTokenSpaceGuid.PcdDxeNxMemoryProtectionPolicy|0x00000000
@@ -28,8 +28,8 @@
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleWidth|1080
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|1920
 
-  # Simple Init
-  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|480
+  # Simple Init (270 DPI matches 720x1280 1.5x-scaled logical GOP so all labels fit cleanly)
+  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|270
 
   gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
   gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
