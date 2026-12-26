@@ -29,7 +29,7 @@
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|1920
 
   # Simple Init
-  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|403
+  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|480
 
   gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
   gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
@@ -50,3 +50,4 @@
 [Components.common]
   MdeModulePkg/Universal/SerialDxe/SerialDxe.inf
   Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf
+  Silicon/Qualcomm/msm8953/Drivers/TissotButtonsDxe/TissotButtonsDxe.inf

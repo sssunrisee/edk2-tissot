@@ -728,12 +728,19 @@ Dwc3UsbSerialPoll (
   UINT32             Count;
   UINT32             Processed;
   UINT32             Evt;
+  BOOLEAN            IrqState;
 
   if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
     return;
   }
 
+  IrqState = ArmGetInterruptState ();
+  ArmDisableInterrupts ();
+
   if (St->InPoll) {
+    if (IrqState) {
+      ArmEnableInterrupts ();
+    }
     return;
   }
   St->InPoll = 1;
@@ -824,6 +831,9 @@ Dwc3UsbSerialPoll (
 
   Dwc3KickBulkIn ();
   St->InPoll = 0;
+  if (IrqState) {
+    ArmEnableInterrupts ();
+  }
 }
 
 BOOLEAN
@@ -1129,12 +1139,13 @@ Dwc3UsbDebugMonitor (
   UINT8  Ch;
 
   Dwc3UsbSerialInit ();
+  GetState ()->InPoll = 0;
   UsbPrintf ("\r\n========================================\r\n");
   UsbPrintf ("TISSOT UEFI LIVE USB DEBUG MONITOR\r\n");
   if (Banner != NULL) {
     UsbPrintf ("Reason: %a\r\n", Banner);
   }
-  UsbPrintf ("Commands: help, regs, md <addr> [len], mw <addr> <val>, log, %areboot\r\n",
+  UsbPrintf ("Commands: help, regs, buttons, md <addr> [len], mw <addr> <val>, log, %areboot\r\n",
              AllowContinue ? "go, " : "");
   UsbPrintf ("========================================\r\n");
   UsbPrintf ("tissot-uefi> ");
@@ -1157,13 +1168,43 @@ Dwc3UsbDebugMonitor (
       } else if (AsciiStrCmp (Line, "help") == 0) {
         UsbPrintf ("  help                  - show commands\r\n");
         UsbPrintf ("  regs                  - dump ARM64 system & WDT/USB regs\r\n");
+        UsbPrintf ("  buttons               - read live VolUp (GPIO85) & Power/VolDown (PM8953 PON)\r\n");
         UsbPrintf ("  md <hexaddr> [hexlen] - memory/MMIO hex dump (default 0x40)\r\n");
         UsbPrintf ("  mw <hexaddr> <hexval> - write 32-bit value\r\n");
         UsbPrintf ("  log                   - replay full ramoops boot log\r\n");
         if (AllowContinue) {
           UsbPrintf ("  go                    - continue UEFI boot\r\n");
         }
-        UsbPrintf ("  reboot                - PSCI cold reboot back to Android\r\n");
+        UsbPrintf ("  reboot                - hardware reboot (APCS WDT + PS_HOLD)\r\n");
+      } else if (AsciiStrCmp (Line, "buttons") == 0) {
+        UINT32 Gpio85 = MmioRead32 (0x01055004ULL);
+        UINT32 SpmiVer = MmioRead32 (0x0200F000ULL);
+        INT32  PonApid = -1;
+        UINT32 PonRtSts = 0;
+        for (UINT32 a = 0; a < 256; a++) {
+          UINT32 m = MmioRead32 (0x0200F800ULL + 4ULL * a);
+          if (((m >> 8) & 0xFFFU) == 0x008U) {
+            PonApid = (INT32)a;
+            break;
+          }
+        }
+        if (PonApid >= 0) {
+          UINT64 Obs = 0x02C00000ULL + (0x8000ULL * (UINT64)PonApid);
+          MmioWrite32 (Obs + 0x00, (1U << 27) | (0x10U << 4) | 0U);
+          MemoryFence ();
+          for (UINTN t = 0; t < 10000; t++) {
+            if ((MmioRead32 (Obs + 0x08) & 1U) != 0) {
+              break;
+            }
+          }
+          PonRtSts = MmioRead32 (Obs + 0x18) & 0xFFU;
+        }
+        UsbPrintf ("  GPIO85(VolUp) IN_OUT=0x%08x -> VolUp=%a\r\n",
+                   Gpio85, ((Gpio85 & 1U) == 0) ? "PRESSED" : "released");
+        UsbPrintf ("  SPMI Ver=0x%08x PON APID=%d RT_STS=0x%02x -> Power=%a VolDown=%a\r\n",
+                   SpmiVer, PonApid, PonRtSts,
+                   ((PonRtSts & 1U) != 0) ? "PRESSED" : "released",
+                   ((PonRtSts & 2U) != 0) ? "PRESSED" : "released");
       } else if (AsciiStrCmp (Line, "regs") == 0) {
         DWC3_SHARED_STATE *St = GetState ();
         UsbPrintf ("  CurrentEL = %u\r\n", (UINT32)(ArmReadCurrentEL () >> 2));

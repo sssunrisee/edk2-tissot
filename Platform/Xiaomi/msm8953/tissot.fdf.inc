@@ -3,6 +3,9 @@
 // Continuous 100Hz Live USB CDC-ACM Polling + Ctrl+] Debug Monitor Break Driver
 INF Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf
 
+// Xiaomi Mi A1 Hardware Side Buttons (VolUp=UP, VolDown=DOWN, Power=ENTER, PowerHold/Combo=ESC)
+INF Silicon/Qualcomm/msm8953/Drivers/TissotButtonsDxe/TissotButtonsDxe.inf
+
 // ACPI Tables
 FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
   SECTION RAW = Silicon/Qualcomm/msm8953/AcpiTables/DSDT/DSDT.aml

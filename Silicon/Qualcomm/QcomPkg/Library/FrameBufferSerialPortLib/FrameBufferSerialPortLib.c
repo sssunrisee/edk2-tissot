@@ -567,7 +567,7 @@ SerialPortSetAttributes(
     IN OUT UINT32 *Timeout, IN OUT EFI_PARITY_TYPE *Parity,
     IN OUT UINT8 *DataBits, IN OUT EFI_STOP_BITS_TYPE *StopBits)
 {
-  return RETURN_UNSUPPORTED;
+  return RETURN_SUCCESS;
 }
 
 UINTN SerialPortFlush(VOID) { return 0; }

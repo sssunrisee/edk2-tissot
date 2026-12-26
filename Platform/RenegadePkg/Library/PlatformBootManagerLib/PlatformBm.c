@@ -448,19 +448,30 @@ VOID PlatformRegisterOptionsAndKeys(VOID)
   Esc.UnicodeChar = CHAR_NULL;
   Status          = EfiBootManagerGetBootManagerMenu(&BootOption);
   ASSERT_EFI_ERROR(Status);
-#ifdef ENABLE_SIMPLE_INIT
+  //
+  // Register PC-style UEFI BIOS Setup Menu (UiApp) as FIRST active boot option
+  //
+  PlatformRegisterFvBootOption(
+      (CONST EFI_GUID *)PcdGetPtr(PcdBootManagerMenuFile),
+      L"UEFI BIOS Setup Menu",
+      LOAD_OPTION_ACTIVE);
 
   //
-  // Register Simple Init GUI APP
+  // Register UEFI Shell as second boot option
   //
-  UINT16 OptionSimpleInit = PlatformRegisterFvBootOption(
-      &gSimpleInitFileGuid, L"Simple Init", LOAD_OPTION_ACTIVE);
-  Status = EfiBootManagerAddKeyOptionVariable(
-      NULL, (UINT16)OptionSimpleInit, 0, &UP, NULL);
-#else
+  PlatformRegisterFvBootOption(
+      &gUefiShellFileGuid, L"UEFI Shell", LOAD_OPTION_ACTIVE);
+
+#ifdef ENABLE_SIMPLE_INIT
+  //
+  // Register Simple Init GUI APP (selectable from BIOS Boot Manager)
+  //
+  PlatformRegisterFvBootOption(
+      &gSimpleInitFileGuid, L"Simple Init GUI", LOAD_OPTION_ACTIVE);
+#endif
+
   Status = EfiBootManagerAddKeyOptionVariable(
       NULL, (UINT16)BootOption.OptionNumber, 0, &UP, NULL);
-#endif
   ASSERT(Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
 }
 
