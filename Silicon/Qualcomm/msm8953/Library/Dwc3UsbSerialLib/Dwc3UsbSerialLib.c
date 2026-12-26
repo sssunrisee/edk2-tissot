@@ -1260,18 +1260,51 @@ Dwc3UsbDebugMonitor (
       } else if (AllowContinue && AsciiStrCmp (Line, "go") == 0) {
         UsbPrintf ("Continuing boot...\r\n");
         return;
-      } else if (AsciiStrCmp (Line, "reboot") == 0 || AsciiStrCmp (Line, "fastboot") == 0) {
-        UINTN   Arg0   = 0x84000009ULL; // PSCI SYSTEM_RESET
-        UINT32  Reason = (Line[0] == 'f') ? 0x77665500U : 0x77665501U;
-        UsbPrintf ("Issuing MSM8953 hardware reset (reason=0x%08x)...\r\n", Reason);
+      } else if (AsciiStrCmp (Line, "reboot") == 0 || AsciiStrCmp (Line, "fastboot") == 0 || AsciiStrCmp (Line, "recovery") == 0) {
+        UINTN   Arg0    = 0x84000009ULL; // PSCI SYSTEM_RESET
+        UINT32  Reason  = (Line[0] == 'f') ? 0x77665500U : ((Line[0] == 'r' && Line[2] == 'c') ? 0x77665502U : 0x77665501U);
+        UINT8   PonMode = (Line[0] == 'f') ? 0x02U : ((Line[0] == 'r' && Line[2] == 'c') ? 0x01U : 0x00U);
+        UsbPrintf ("Issuing MSM8953+PM8953 reset (PON=0x%02x IMEM=0x%08x)...\r\n", (UINT32)PonMode, Reason);
         for (UINTN w = 0; w < 500; w++) {
           Dwc3UsbSerialPoll ();
           MicroSecondDelay (100);
         }
-        // Write Qualcomm MSM8953 IMEM restart reason (0x77665500 = fastboot)
+        // Program PM8953 PON_SOFT_RB_SPARE (0x088F) + PS_HOLD=WARM_RESET (0x01) via SPMI
+        INT32 PonApid = -1;
+        for (UINT32 a = 0; a < 256; a++) {
+          if (((MmioRead32 (0x0200F800ULL + 4ULL * a) >> 8) & 0xFFFU) == 0x008U) {
+            PonApid = (INT32)a;
+            break;
+          }
+        }
+        if (PonApid >= 0) {
+          UINT64 Chn = 0x02400000ULL + (0x8000ULL * (UINT64)PonApid);
+          // Write PON_SOFT_RB_SPARE (0x8F) = PonMode << 2
+          MmioWrite32 (Chn + 0x10, (UINT32)(PonMode << 2));
+          MmioWrite32 (Chn + 0x00, (0x8FU << 4));
+          for (UINTN t = 0; t < 10000 && (MmioRead32 (Chn + 0x08) & 1U) == 0; t++) {}
+          // Disable PS_HOLD_ENABLE -> set WARM_RESET (0x01) -> enable PS_HOLD_ENABLE (0x80)
+          MmioWrite32 (Chn + 0x10, 0x00);
+          MmioWrite32 (Chn + 0x00, (0x5BU << 4));
+          for (UINTN t = 0; t < 10000 && (MmioRead32 (Chn + 0x08) & 1U) == 0; t++) {}
+          MicroSecondDelay (400);
+          MmioWrite32 (Chn + 0x10, 0x01);
+          MmioWrite32 (Chn + 0x00, (0x5AU << 4));
+          for (UINTN t = 0; t < 10000 && (MmioRead32 (Chn + 0x08) & 1U) == 0; t++) {}
+          MicroSecondDelay (400);
+          MmioWrite32 (Chn + 0x10, 0x80);
+          MmioWrite32 (Chn + 0x00, (0x5BU << 4));
+          for (UINTN t = 0; t < 10000 && (MmioRead32 (Chn + 0x08) & 1U) == 0; t++) {}
+          MicroSecondDelay (400);
+        }
         MmioWrite32 (0x0860065CULL, Reason);
         MemoryFence ();
-        // 1. Trigger immediate APCS Watchdog bite (~1 ms @ 32.768 kHz) - works reliably on MSM8953
+        // Pull MPM2 PS_HOLD low first (preserves PON_SOFT_RB_SPARE cleanly!)
+        MmioWrite32 (0x004AB000ULL, 0);
+        MemoryFence ();
+        MicroSecondDelay (50000);
+        // Fallback if PS_HOLD didn't fire
+        ArmCallSmc0 (Arg0, NULL, NULL, NULL);
         MmioWrite32 (APCS_WDOG_EN_REG, 0);
         MmioWrite32 (APCS_WDOG_RST_REG, 1);
         MmioWrite32 (APCS_WDOG_BARK_VAL_REG, 64);
@@ -1279,10 +1312,6 @@ Dwc3UsbDebugMonitor (
         MmioWrite32 (APCS_WDOG_RST_REG, 1);
         MmioWrite32 (APCS_WDOG_EN_REG, 1);
         MemoryFence ();
-        // 2. Also pull MPM2 PS_HOLD (0x004AB000) low and fall back to PSCI
-        MmioWrite32 (0x004AB000ULL, 0);
-        MemoryFence ();
-        ArmCallSmc0 (Arg0, NULL, NULL, NULL);
         for (;;) {
           CpuPause ();
         }

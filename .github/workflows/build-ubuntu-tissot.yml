@@ -1,0 +1,42 @@
+name: Build Zero-Brick Ubuntu 24.04 ARM64 microSD Image (Xiaomi Mi A1 tissot)
+
+on:
+  workflow_dispatch:
+    inputs:
+      img_size_mb:
+        description: 'Total microSD image size in MiB (expands cleanly on larger SD cards)'
+        required: false
+        default: '3584'
+
+jobs:
+  build-ubuntu-tissot:
+    name: Build Ubuntu 24.04 ARM64 microSD Image for Mi A1
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install ARM64 image build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support parted dosfstools e2fsprogs \
+            curl xz-utils tar
+
+      - name: Build GPT Ubuntu 24.04 ARM64 microSD image
+        env:
+          IMG_SIZE_MB: ${{ inputs.img_size_mb || '3584' }}
+        run: |
+          chmod +x tools/ubuntu-tissot/build_ubuntu_sdcard.sh
+          ./tools/ubuntu-tissot/build_ubuntu_sdcard.sh ubuntu-24.04-tissot-sdcard.img
+          xz -T0 -6 ubuntu-24.04-tissot-sdcard.img
+          ls -lh ubuntu-24.04-tissot-sdcard.img.xz
+
+      - name: Upload Ubuntu 24.04 ARM64 microSD Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-24.04-tissot-sdcard
+          path: ubuntu-24.04-tissot-sdcard.img.xz
