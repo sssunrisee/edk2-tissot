@@ -11,7 +11,9 @@ ESP_SIZE_MB=256
 PMOS_MIRROR="https://mirror.postmarketos.org/postmarketos/master/aarch64"
 KERNEL_APK="linux-postmarketos-qcom-msm8953-7.1.3-r2.apk"
 FW_APK="firmware-qcom-msm8953-5-r0.apk"
-UBUNTU_BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz"
+UBUNTU_BASE_DIR="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
+UBUNTU_BASE_FILE="$(curl -fsSL "$UBUNTU_BASE_DIR/" | grep -oE 'ubuntu-base-24\.04\.[0-9]+-base-arm64\.tar\.gz' | sort -V | tail -n 1)"
+UBUNTU_BASE_URL="${UBUNTU_BASE_DIR}/${UBUNTU_BASE_FILE:-ubuntu-base-24.04.5-base-arm64.tar.gz}"
 
 WORKDIR="$(mktemp -d /tmp/tissot-ubuntu.XXXXXX)"
 trap 'sudo umount -R "$WORKDIR/mnt" 2>/dev/null || true; [ -n "${LOOP:-}" ] && sudo losetup -d "$LOOP" 2>/dev/null || true; rm -rf "$WORKDIR"' EXIT
