@@ -78,7 +78,7 @@ apt-get install -y --no-install-recommends \
   systemd systemd-sysv initramfs-tools kmod dbus-user-session \
   grub-efi-arm64-bin grub-common efibootmgr \
   network-manager wpasupplicant wireless-regdb iw bluez \
-  openssh-server sudo locales ca-certificates \
+  openssh-server sudo locales ca-certificates curl \
   iproute2 iputils-ping nano htop parted gdisk e2fsprogs python3 usbutils \
   phosh phosh-core phoc phosh-mobile-tweaks \
   gnome-control-center gnome-console nautilus epiphany-browser \
@@ -163,7 +163,31 @@ xhci_plat_hcd
 usbhid
 hid_generic
 usb_storage
+qcom_pmic_tcpm
 MOD_EOF
+
+# Download official Adreno 506/530 GPU microcode required by msm DRM + Phoc/Phosh Wayland EGL
+mkdir -p /lib/firmware/qcom
+curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/qcom/a530_pm4.fw" -o /lib/firmware/qcom/a530_pm4.fw
+curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/qcom/a530_pfp.fw" -o /lib/firmware/qcom/a530_pfp.fw
+cp /lib/firmware/qcom/a530_pm4.fw /lib/firmware/a530_pm4.fw
+cp /lib/firmware/qcom/a530_pfp.fw /lib/firmware/a530_pfp.fw
+
+# USB OTG mode helper (sudo usb-otg host | device | status)
+cat > /usr/local/bin/usb-otg <<'OTG_EOF'
+#!/bin/bash
+MODE="${1:-status}"
+for r in /sys/class/usb_role/*/role; do
+  [ -e "$r" ] || continue
+  if [ "$MODE" = "status" ]; then
+    echo "$r: $(cat "$r" 2>/dev/null)"
+  else
+    echo "$MODE" > "$r" 2>/dev/null && echo "Set $r -> $MODE"
+  fi
+done
+lsusb 2>/dev/null || true
+OTG_EOF
+chmod +x /usr/local/bin/usb-otg
 
 # First-boot auto-setup:
 #   1) Copy Mi A1 Wi-Fi/BT/ADSP firmware READ-ONLY from internal eMMC modem/persist (zero brick risk!)
@@ -181,6 +205,7 @@ if [ ! -f "$MARKER" ]; then
     cp -n /mnt/modem_ro/image/adsp.* /lib/firmware/ 2>/dev/null || true
     cp -n /mnt/modem_ro/image/mba.* /lib/firmware/ 2>/dev/null || true
     cp -n /mnt/modem_ro/image/modem.* /lib/firmware/ 2>/dev/null || true
+    cp -n /mnt/modem_ro/image/venus.* /lib/firmware/ 2>/dev/null || true
     umount /mnt/modem_ro || true
   fi
   PERSIST_DEV="$(blkid -t PARTLABEL=persist -o device 2>/dev/null || true)"
