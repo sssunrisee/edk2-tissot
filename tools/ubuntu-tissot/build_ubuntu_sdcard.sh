@@ -62,8 +62,8 @@ sudo chroot "$WORKDIR/mnt" /bin/bash -eux <<'CHROOT_EOF'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  systemd systemd-sysv initramfs-tools \
-  grub-efi-arm64-bin efibootmgr \
+  systemd systemd-sysv initramfs-tools kmod \
+  grub-efi-arm64-bin grub-common efibootmgr \
   network-manager openssh-server sudo locales ca-certificates \
   iproute2 iputils-ping nano htop fbset kbd \
   mesa-vulkan-drivers libgl1-mesa-dri
@@ -80,7 +80,8 @@ LABEL=TISSOT-ESP /boot/efi vfat umask=0077 0 2
 EOF
 
 # Default user: ubuntu / ubuntu (sudo)
-id -u ubuntu >/dev/null 2>&1 || useradd -m -G sudo,video,audio,plugdev,netdev -s /bin/bash ubuntu
+id -u ubuntu >/dev/null 2>&1 || useradd -m -G sudo,video,audio -s /bin/bash ubuntu
+usermod -aG sudo,video,audio ubuntu || true
 echo "ubuntu:ubuntu" | chpasswd
 echo "root:tissot" | chpasswd
 
@@ -145,6 +146,7 @@ EOF
 
 # Build initramfs with ext4 + mmc/sdhci + msm display modules
 KVER="$(ls /lib/modules | head -n 1)"
+depmod -a "$KVER" || true
 update-initramfs -c -k "$KVER"
 cp "/boot/initrd.img-$KVER" /boot/initrd.img
 
