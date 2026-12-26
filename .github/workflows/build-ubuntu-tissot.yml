@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       img_size_mb:
-        description: 'Total microSD image size in MiB (expands cleanly on larger SD cards)'
+        description: 'Total microSD image size in MiB (auto-expands to full SD card on first boot)'
         required: false
-        default: '3584'
+        default: '5120'
 
 jobs:
   build-ubuntu-tissot:
@@ -28,11 +28,11 @@ jobs:
 
       - name: Build GPT Ubuntu 24.04 ARM64 microSD image
         env:
-          IMG_SIZE_MB: ${{ inputs.img_size_mb || '3584' }}
+          IMG_SIZE_MB: ${{ inputs.img_size_mb || '5120' }}
         run: |
           chmod +x tools/ubuntu-tissot/build_ubuntu_sdcard.sh
           ./tools/ubuntu-tissot/build_ubuntu_sdcard.sh ubuntu-24.04-tissot-sdcard.img
-          xz -T0 -6 ubuntu-24.04-tissot-sdcard.img
+          xz -T0 -3 ubuntu-24.04-tissot-sdcard.img
           ls -lh ubuntu-24.04-tissot-sdcard.img.xz
 
       - name: Upload Ubuntu 24.04 ARM64 microSD Image
