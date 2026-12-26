@@ -10,6 +10,7 @@
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = Platform/Qualcomm/msm8953/msm8953.fdf
   DEVICE_DXE_FV_COMPONENTS       = Platform/Xiaomi/msm8953/tissot.fdf.inc
+  AB_SLOTS_SUPPORT               = TRUE
 
 !include Platform/Qualcomm/msm8953/msm8953.dsc
 
@@ -28,23 +29,23 @@
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleWidth|1080
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|1920
 
-  # Simple Init (240 DPI matches 720x1280 1.5x-scaled logical GOP so all labels fit cleanly)
-  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|240
+  # Simple Init (360 DPI for native 1080x1920 5.5" display so all labels & icons fit cleanly)
+  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|360
 
   gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
   gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
   gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"tissot"
 
 [PcdsPatchableInModule.common]
-  # Full portrait 80x50 console & BIOS Setup Menu (supported natively by both GraphicsConsole & TerminalDxe)
+  # Full portrait 80x50 console & BIOS Setup Menu on native 1080x1920 GOP
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutColumn|80
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutRow|50
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupConOutColumn|80
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupConOutRow|50
-  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|720
-  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|1280
-  gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoHorizontalResolution|720
-  gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoVerticalResolution|1280
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|1080
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|1920
+  gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoHorizontalResolution|1080
+  gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoVerticalResolution|1920
 
 [LibraryClasses.common]
   # Anti-reboot debug trap: intercept all ResetSystem calls and freeze in Live USB Monitor
@@ -60,6 +61,10 @@
 
 [Components.common]
   MdeModulePkg/Universal/SerialDxe/SerialDxe.inf
+  MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
+  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   Silicon/Qualcomm/msm8953/Drivers/Dwc3UsbPollDxe/Dwc3UsbPollDxe.inf
   Silicon/Qualcomm/msm8953/Drivers/TissotButtonsDxe/TissotButtonsDxe.inf
   Silicon/Qualcomm/msm8953/Drivers/Msm8953SdhciDxe/Msm8953SdhciDxe.inf
+  Silicon/Qualcomm/msm8953/Drivers/Msm8953XhciDxe/Msm8953XhciDxe.inf
+  Silicon/Qualcomm/msm8953/Drivers/Ft5x06TouchDxe/Ft5x06TouchDxe.inf

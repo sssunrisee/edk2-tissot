@@ -127,6 +127,11 @@ Dwc3UsbPollTimerCallback (
   *(volatile UINT32 *)(UINTN)0x0B017008 = 0;
   *(volatile UINT32 *)(UINTN)0x0B017004 = 1;
 
+  // If Msm8953XhciDxe switched DWC3 to Host mode (PRTCAPDIR == 1), skip Device CDC-ACM polling
+  if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) == 1U) {
+    return;
+  }
+
   Dwc3UsbSerialPoll ();
 
   if (!mInMonitor && Dwc3UsbSerialConsumeBreak ()) {
