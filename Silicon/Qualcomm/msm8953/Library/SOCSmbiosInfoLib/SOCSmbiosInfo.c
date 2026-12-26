@@ -31,8 +31,8 @@ SMBIOS_TABLE_TYPE4 mProcessorInfoType4_a73 = {
         1  // ProcessorVoltageIndicateLegacy      :1;
     },
     0,                     // ExternalClock;
-    2200,                  // MaxSpeed;
-    2200,                  // CurrentSpeed;
+    2016,                  // MaxSpeed;
+    2016,                  // CurrentSpeed;
     0x41,                  // Status;
     ProcessorUpgradeOther, // ProcessorUpgrade;         ///< The enumeration
                            // value from PROCESSOR_UPGRADE.
@@ -382,7 +382,7 @@ SMBIOS_TABLE_TYPE17 mMemDevInfoType17 = {
     0xFFFE, // MemoryErrorInformationHandle; (not provided)
     64,     // TotalWidth; (unknown)
     64,     // DataWidth; (unknown)
-    0x2000, // Size; // When bit 15 is 0: Size in MB
+    0x1000, // Size; // 4096 MB (Xiaomi Mi A1)
             // When bit 15 is 1: Size in KB, and continues in ExtendedSize
             // initialized at runtime, refer to
             // PhyMemArrayInfoUpdateSmbiosType16()

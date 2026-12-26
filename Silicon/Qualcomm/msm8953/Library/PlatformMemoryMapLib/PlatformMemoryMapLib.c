@@ -5,6 +5,9 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     /* Name               Address     Length      HobOption              ResourceAttribute    ArmAttributes
                                                                   ResourceType          MemoryType */
 
+    /* DDR Bank 0 (Snapdragon 625 / Xiaomi Mi A1 4 GiB: 0x10000000 - 0x7FFFFFFF = 1792 MiB) */
+    {"RAM Partition 0",   0x10000000, 0x70000000, AddMem,                SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+
     /* DDR Regions starting at 0x80000000 (Snapdragon 625 / MSM8953 Bank 1, 2 GiB)
      * Matches real Xiaomi Mi A1 /proc/iomem exactly:
      *   0x80000000-0x849FFFFF : System RAM

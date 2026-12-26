@@ -608,14 +608,31 @@ PlatformSmbiosDriverEntryPoint(
 
   // TYPE19 Memory Array Map Information
 
+  UINT64 TotalReportedKb = 0;
   if (Fdt != NULL) {
     while (fdt_get_memory(Fdt, (int)Node, (uint64_t*)&MemoryBase, (uint64_t*)&MemorySize)) {
       mMemArrMapInfoType19.StartingAddress = RShiftU64(MemoryBase, 10);
       mMemArrMapInfoType19.EndingAddress = mMemArrMapInfoType19.StartingAddress + RShiftU64(MemorySize, 10);
+      TotalReportedKb += RShiftU64(MemorySize, 10);
       LogSmbiosData(
           (EFI_SMBIOS_TABLE_HEADER *)&mMemArrMapInfoType19,
           mMemArrMapInfoType19Strings, NULL);
       Node++;
+    }
+  }
+  // If built-in fallback FDT omitted Bank 0 (0x10000000..0x7FFFFFFF), publish full 4 GB Mi A1 RAM
+  if (TotalReportedKb < (3072ULL * 1024ULL)) {
+    mMemArrMapInfoType19.StartingAddress = RShiftU64(0x10000000ULL, 10);
+    mMemArrMapInfoType19.EndingAddress   = RShiftU64(0x80000000ULL, 10) - 1;
+    LogSmbiosData(
+        (EFI_SMBIOS_TABLE_HEADER *)&mMemArrMapInfoType19,
+        mMemArrMapInfoType19Strings, NULL);
+    if (TotalReportedKb == 0) {
+      mMemArrMapInfoType19.StartingAddress = RShiftU64(0x80000000ULL, 10);
+      mMemArrMapInfoType19.EndingAddress   = RShiftU64(0x100000000ULL, 10) - 1;
+      LogSmbiosData(
+          (EFI_SMBIOS_TABLE_HEADER *)&mMemArrMapInfoType19,
+          mMemArrMapInfoType19Strings, NULL);
     }
   }
 

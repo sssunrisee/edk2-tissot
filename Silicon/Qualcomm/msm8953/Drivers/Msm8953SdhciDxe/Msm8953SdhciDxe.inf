@@ -1,0 +1,31 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Msm8953SdhciDxe
+  FILE_GUID                      = 5E7A91C0-4D2B-4F83-8C16-9A3F21E89531
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = Msm8953SdhciDxeEntryPoint
+
+[Sources]
+  Msm8953SdhciDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/msm8953/msm8953.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  IoLib
+  MemoryAllocationLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+
+[Depex]
+  TRUE

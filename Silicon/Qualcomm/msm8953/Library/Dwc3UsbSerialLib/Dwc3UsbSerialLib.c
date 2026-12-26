@@ -1037,7 +1037,12 @@ Dwc3UsbSerialWrite (
     St->TxHead             = NextHead;
   }
 
-  Dwc3UsbSerialPoll ();
+  // Kick Bulk IN immediately if idle, else let 100Hz Dwc3UsbPollDxe drain without per-byte MMIO stall
+  if (St->Configured && !St->BulkInBusy) {
+    Dwc3KickBulkIn ();
+  } else if (!ArmMmuEnabled ()) {
+    Dwc3UsbSerialPoll ();
+  }
 
   if (IrqState) {
     ArmEnableInterrupts ();

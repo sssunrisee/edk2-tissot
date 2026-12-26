@@ -116,22 +116,15 @@ STATIC VOID RamoopsAppend(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
   Ram->Size  = Size;
   MemoryFence();
 
-  // Flush header and written region so logs persist across hard reset/power-cycle
-  WriteBackDataCacheRange((VOID *)(UINTN)RAMOOPS_CONSOLE_BASE, 64);
-  if (FirstStart + NumberOfBytes <= RAMOOPS_DATA_MAX) {
-    WriteBackDataCacheRange(
-      (VOID *)(UINTN)(RAMOOPS_CONSOLE_BASE + RAMOOPS_HEADER_SIZE + FirstStart),
-      NumberOfBytes
-    );
-  } else {
-    WriteBackDataCacheRange(
-      (VOID *)(UINTN)(RAMOOPS_CONSOLE_BASE + RAMOOPS_HEADER_SIZE + FirstStart),
-      RAMOOPS_DATA_MAX - FirstStart
-    );
-    WriteBackDataCacheRange(
-      (VOID *)(UINTN)(RAMOOPS_CONSOLE_BASE + RAMOOPS_HEADER_SIZE),
-      Start
-    );
+  // 0x9FF77000 is mapped UNCACHED_UNBUFFERED_XN once MMU is enabled; only flush before MMU
+  if (!ArmMmuEnabled()) {
+    WriteBackDataCacheRange((VOID *)(UINTN)RAMOOPS_CONSOLE_BASE, 64);
+    if (FirstStart + NumberOfBytes <= RAMOOPS_DATA_MAX) {
+      WriteBackDataCacheRange(
+        (VOID *)(UINTN)(RAMOOPS_CONSOLE_BASE + RAMOOPS_HEADER_SIZE + FirstStart),
+        NumberOfBytes
+      );
+    }
   }
 }
 
