@@ -24,11 +24,13 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "QCOM  ", "MSM8953 ", 0x00008953)
         Device (CPU6) { Name (_HID, "ACPI0007") Name (_UID, 6) Method (_STA) { Return (0x0F) } }
         Device (CPU7) { Name (_HID, "ACPI0007") Name (_UID, 7) Method (_STA) { Return (0x0F) } }
 
-        // SDCC2 Removable microSD Card (Standard SDHCI -> Microsoft sdbus.sys)
+        // SDCC2 microSD Card -> Microsoft inbox Qualcomm SDHCI driver in sdbus.inf!
+        // ACPI\QCOM24BF -> SDHostQualcomm8994Std (CompatType=10, HostRevision=1, OverrideFlags=0x80000000)
+        // Child CARD (_ADR=0x08 = Memory Function, _RMV=0) bypasses missing TLMM GPIO 133 CD pin.
         Device (SDC2)
         {
-            Name (_HID, "PNP0D40")
-            Name (_CID, "PNP0D40")
+            Name (_HID, "QCOM24BF")
+            Name (_CID, "QCOM2466")
             Name (_UID, 2)
             Name (_CCA, 0)
 
@@ -39,9 +41,22 @@ DefinitionBlock ("DSDT.aml", "DSDT", 2, "QCOM  ", "MSM8953 ", 0x00008953)
 
             Name (_CRS, ResourceTemplate ()
             {
-                Memory32Fixed (ReadWrite, 0x07864900, 0x00000500)
+                Memory32Fixed (ReadWrite, 0x07864900, 0x00000200)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 157 }
             })
+
+            Device (CARD)
+            {
+                Method (_ADR)
+                {
+                    Return (0x08)
+                }
+
+                Method (_RMV)
+                {
+                    Return (Zero)
+                }
+            }
         }
 
         // Synopsys DWC3 USB xHCI Host Controller (Standard xHCI -> Microsoft usbxhci.sys)
