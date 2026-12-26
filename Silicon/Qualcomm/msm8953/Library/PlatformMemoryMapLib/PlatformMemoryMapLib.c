@@ -31,8 +31,11 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"HLOS Low RAM 3",    0x8EF00000, 0x00700000, AddMem,                SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
     {"ABOOT / lk2nd",     0x8F600000, 0x00A00000, AddMem,                MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
 
-    /* Display Reserved (20MB: dfps_data_mem@90000000 + splash_region@90001000..91400000) */
-    {"Display Reserved",  0x90000000, 0x01400000, AddMem,                MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+    /* Display Reserved (20MB: dfps_data_mem@90000000 + splash_region@90001000..91400000)
+     * Mapped Normal Non-Cacheable (Write-Combining on Cortex-A53) for zero-lag GOP blits
+     * with no per-scanline cache clean overhead and instant coherency for Linux efifb/simpledrm.
+     */
+    {"Display Reserved",  0x90000000, 0x01400000, AddMem,                MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED_XN},
     {"HLOS Free 2",       0x91400000, 0x0AC00000, AddMem,                SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 
     /* UEFI FD (Firmware Device: 32MB at 0x9C000000) */

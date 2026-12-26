@@ -1,4 +1,7 @@
-/* SimpleFbDxe: Simple FrameBuffer with crisp 1.5x (720x1280 -> 1080x1920) scaling */
+/* SimpleFbDxe: Zero-lag Write-Combining FrameBuffer with:
+ *   Mode 0: Crisp anti-aliased 1.5x scaling (720x1280 -> 1080x1920) for BIOS/Shell/SimpleInit
+ *   Mode 1: Native 1:1 physical 1080x1920 @ 0x90000000 for GRUB/Ubuntu efifb/Windows ARM64
+ */
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
@@ -48,13 +51,14 @@ DISPLAY_DEVICE_PATH mDisplayDevicePath = {
 STATIC FRAME_BUFFER_CONFIGURE *mFrameBufferBltLibConfigure;
 STATIC UINTN                   mFrameBufferBltLibConfigureSize;
 
-STATIC UINT32                 *mPhysFb      = NULL;
-STATIC UINT32                 *mShadowFb    = NULL;
-STATIC UINT32                  mPhysWidth   = 0;
-STATIC UINT32                  mPhysHeight  = 0;
-STATIC UINT32                  mLogWidth    = 0;
-STATIC UINT32                  mLogHeight   = 0;
-STATIC BOOLEAN                 mUseScale15x = FALSE;
+STATIC UINT32                 *mPhysFb        = NULL;
+STATIC UINT32                 *mShadowFb      = NULL;
+STATIC UINT32                  mPhysWidth     = 0;
+STATIC UINT32                  mPhysHeight    = 0;
+STATIC UINT32                  mScaledWidth   = 0;
+STATIC UINT32                  mScaledHeight  = 0;
+STATIC BOOLEAN                 mHasScaleMode  = FALSE;
+STATIC BOOLEAN                 mActiveScale15 = FALSE;
 
 STATIC
 EFI_STATUS
@@ -82,6 +86,54 @@ DisplayBlt(
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL mDisplay = {
     DisplayQueryMode, DisplaySetMode, DisplayBlt, NULL};
 
+// Fast branchless 50/50 RGB pixel average for crisp symmetric 2->3 scaling
+STATIC
+UINT32
+AvgPixel(
+    IN UINT32 a,
+    IN UINT32 b)
+{
+  return (((a & 0xFEFEFEFEU) >> 1) + ((b & 0xFEFEFEFEU) >> 1) + (a & b & 0x01010101U));
+}
+
+STATIC
+VOID
+FastFillPhysRect(
+    IN UINTN  PxStart,
+    IN UINTN  PyStart,
+    IN UINTN  PxEnd,
+    IN UINTN  PyEnd,
+    IN UINT32 Color)
+{
+  UINTN  Span = PxEnd - PxStart;
+  UINT64 Pair = ((UINT64)Color << 32) | (UINT64)Color;
+
+  for (UINTN py = PyStart; py < PyEnd; py++) {
+    UINT32 *dst = mPhysFb + (py * mPhysWidth) + PxStart;
+    UINTN   n   = Span;
+
+    if (((UINTN)dst & 7U) != 0 && n > 0) {
+      *dst++ = Color;
+      n--;
+    }
+    UINT64 *dst64 = (UINT64 *)dst;
+    while (n >= 4) {
+      dst64[0] = Pair;
+      dst64[1] = Pair;
+      dst64 += 2;
+      n -= 4;
+    }
+    while (n >= 2) {
+      *dst64++ = Pair;
+      n -= 2;
+    }
+    dst = (UINT32 *)dst64;
+    if (n > 0) {
+      *dst = Color;
+    }
+  }
+}
+
 STATIC
 VOID
 Scale15xRectToPhys(
@@ -90,7 +142,7 @@ Scale15xRectToPhys(
     IN UINTN Width,
     IN UINTN Height)
 {
-  if (!mUseScale15x || mShadowFb == NULL || mPhysFb == NULL || Width == 0 || Height == 0) {
+  if (!mActiveScale15 || mShadowFb == NULL || mPhysFb == NULL || Width == 0 || Height == 0) {
     return;
   }
 
@@ -99,34 +151,27 @@ Scale15xRectToPhys(
   UINTN x1 = (DestX + Width + 1) & ~(UINTN)1;
   UINTN y1 = (DestY + Height + 1) & ~(UINTN)1;
 
-  if (x1 > mLogWidth) {
-    x1 = mLogWidth;
+  if (x1 > mScaledWidth) {
+    x1 = mScaledWidth;
   }
-  if (y1 > mLogHeight) {
-    y1 = mLogHeight;
+  if (y1 > mScaledHeight) {
+    y1 = mScaledHeight;
   }
   if (x0 >= x1 || y0 >= y1) {
     return;
   }
 
   UINTN pxStart = (x0 >> 1) * 3;
-  UINTN pxEnd   = (x1 >> 1) * 3;
   UINTN pyStart = (y0 >> 1) * 3;
-  UINTN pyEnd   = (y1 >> 1) * 3;
-  if (pxEnd > mPhysWidth) {
-    pxEnd = mPhysWidth;
-  }
-  if (pyEnd > mPhysHeight) {
-    pyEnd = mPhysHeight;
-  }
 
+  // mPhysFb is mapped Normal Non-Cacheable (Write-Combining): no cache cleans needed!
   for (UINTN ly = y0; ly < y1; ly += 2) {
-    UINT32 *src0 = mShadowFb + (ly * mLogWidth) + x0;
-    UINT32 *src1 = mShadowFb + ((ly + 1) * mLogWidth) + x0;
-    UINTN   py   = (ly >> 1) * 3;
-    UINT32 *dst0 = mPhysFb + ((py + 0) * mPhysWidth) + pxStart;
-    UINT32 *dst1 = mPhysFb + ((py + 1) * mPhysWidth) + pxStart;
-    UINT32 *dst2 = mPhysFb + ((py + 2) * mPhysWidth) + pxStart;
+    UINT32 *src0  = mShadowFb + (ly * mScaledWidth) + x0;
+    UINT32 *src1  = mShadowFb + ((ly + 1) * mScaledWidth) + x0;
+    UINTN   py    = pyStart + (((ly - y0) >> 1) * 3);
+    UINT32 *dst0  = mPhysFb + ((py + 0) * mPhysWidth) + pxStart;
+    UINT32 *dst1  = mPhysFb + ((py + 1) * mPhysWidth) + pxStart;
+    UINT32 *dst2  = mPhysFb + ((py + 2) * mPhysWidth) + pxStart;
     UINTN   pairs = (x1 - x0) >> 1;
 
     while (pairs--) {
@@ -137,25 +182,71 @@ Scale15xRectToPhys(
       src0 += 2;
       src1 += 2;
 
-      dst0[0] = a0; dst0[1] = a0; dst0[2] = b0; dst0 += 3;
-      dst1[0] = a0; dst1[1] = a0; dst1[2] = b0; dst1 += 3;
-      dst2[0] = a1; dst2[1] = a1; dst2[2] = b1; dst2 += 3;
+      if (a0 == b0 && a0 == a1 && a0 == b1) {
+        // Fast path for uniform background/solid blocks (common in BIOS UI & Shell)
+        dst0[0] = a0; dst0[1] = a0; dst0[2] = a0; dst0 += 3;
+        dst1[0] = a0; dst1[1] = a0; dst1[2] = a0; dst1 += 3;
+        dst2[0] = a0; dst2[1] = a0; dst2[2] = a0; dst2 += 3;
+      } else {
+        // Symmetric anti-aliased 2x2 -> 3x3 for uniform crisp text strokes & smooth icons
+        UINT32 m0 = AvgPixel(a0, b0);
+        UINT32 m1 = AvgPixel(a1, b1);
+        UINT32 l  = AvgPixel(a0, a1);
+        UINT32 r  = AvgPixel(b0, b1);
+        UINT32 c  = AvgPixel(m0, m1);
+
+        dst0[0] = a0; dst0[1] = m0; dst0[2] = b0; dst0 += 3;
+        dst1[0] = l;  dst1[1] = c;  dst1[2] = r;  dst1 += 3;
+        dst2[0] = a1; dst2[1] = m1; dst2[2] = b1; dst2 += 3;
+      }
     }
+  }
+}
+
+STATIC
+EFI_STATUS
+ConfigureGopMode(
+    IN UINT32 ModeNumber)
+{
+  RETURN_STATUS Status;
+  BOOLEAN       UseScaled;
+  UINT32        W;
+  UINT32        H;
+  VOID          *FbBase;
+
+  UseScaled = (mHasScaleMode && ModeNumber == 0);
+  W         = UseScaled ? mScaledWidth  : mPhysWidth;
+  H         = UseScaled ? mScaledHeight : mPhysHeight;
+  FbBase    = UseScaled ? (VOID *)mShadowFb : (VOID *)mPhysFb;
+
+  mActiveScale15                            = UseScaled;
+  mDisplay.Mode->Mode                       = ModeNumber;
+  mDisplay.Mode->Info->Version              = 0;
+  mDisplay.Mode->Info->HorizontalResolution = W;
+  mDisplay.Mode->Info->VerticalResolution   = H;
+  mDisplay.Mode->Info->PixelsPerScanLine    = W;
+  mDisplay.Mode->Info->PixelFormat          = PixelBlueGreenRedReserved8BitPerColor;
+  mDisplay.Mode->SizeOfInfo                 = sizeof(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION);
+  mDisplay.Mode->FrameBufferBase            = (EFI_PHYSICAL_ADDRESS)(UINTN)FbBase;
+  mDisplay.Mode->FrameBufferSize            = (UINTN)W * (UINTN)H * VNBYTES(VIDEO_BPP32);
+
+  Status = FrameBufferBltConfigure(
+      FbBase, mDisplay.Mode->Info,
+      mFrameBufferBltLibConfigure, &mFrameBufferBltLibConfigureSize);
+  if (Status == RETURN_BUFFER_TOO_SMALL) {
+    if (mFrameBufferBltLibConfigure != NULL) {
+      FreePool(mFrameBufferBltLibConfigure);
+    }
+    mFrameBufferBltLibConfigure = AllocatePool(mFrameBufferBltLibConfigureSize);
+    if (mFrameBufferBltLibConfigure == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+    Status = FrameBufferBltConfigure(
+        FbBase, mDisplay.Mode->Info,
+        mFrameBufferBltLibConfigure, &mFrameBufferBltLibConfigureSize);
   }
 
-  // Clean ONLY the dirty column span for narrow glyph/cursor blits (up to 67x less cache flushing!)
-  if ((pxEnd - pxStart) <= (mPhysWidth >> 1)) {
-    UINTN SpanBytes = (pxEnd - pxStart) * sizeof(UINT32);
-    for (UINTN py = pyStart; py < pyEnd; py++) {
-      WriteBackDataCacheRange(
-          (VOID *)(mPhysFb + (py * mPhysWidth) + pxStart),
-          SpanBytes);
-    }
-  } else {
-    WriteBackDataCacheRange(
-        (VOID *)(mPhysFb + (pyStart * mPhysWidth)),
-        (pyEnd - pyStart) * mPhysWidth * sizeof(UINT32));
-  }
+  return RETURN_ERROR(Status) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
 }
 
 STATIC
@@ -180,12 +271,16 @@ DisplayQueryMode(
     return Status;
   }
 
+  BOOLEAN UseScaled = (mHasScaleMode && ModeNumber == 0);
+  UINT32  W         = UseScaled ? mScaledWidth  : mPhysWidth;
+  UINT32  H         = UseScaled ? mScaledHeight : mPhysHeight;
+
   *SizeOfInfo                   = sizeof(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION);
-  (*Info)->Version              = This->Mode->Info->Version;
-  (*Info)->HorizontalResolution = This->Mode->Info->HorizontalResolution;
-  (*Info)->VerticalResolution   = This->Mode->Info->VerticalResolution;
-  (*Info)->PixelFormat          = This->Mode->Info->PixelFormat;
-  (*Info)->PixelsPerScanLine    = This->Mode->Info->PixelsPerScanLine;
+  (*Info)->Version              = 0;
+  (*Info)->HorizontalResolution = W;
+  (*Info)->VerticalResolution   = H;
+  (*Info)->PixelFormat          = PixelBlueGreenRedReserved8BitPerColor;
+  (*Info)->PixelsPerScanLine    = W;
 
   return EFI_SUCCESS;
 }
@@ -195,9 +290,26 @@ EFI_STATUS
 EFIAPI
 DisplaySetMode(IN EFI_GRAPHICS_OUTPUT_PROTOCOL *This, IN UINT32 ModeNumber)
 {
+  EFI_STATUS Status;
+  EFI_TPL    Tpl;
+
   if (ModeNumber >= This->Mode->MaxMode) {
     return EFI_UNSUPPORTED;
   }
+
+  Tpl = gBS->RaiseTPL(TPL_NOTIFY);
+  if (ModeNumber != This->Mode->Mode) {
+    Status = ConfigureGopMode(ModeNumber);
+    if (EFI_ERROR(Status)) {
+      gBS->RestoreTPL(Tpl);
+      return Status;
+    }
+    if (mActiveScale15 && mShadowFb != NULL) {
+      ZeroMem(mShadowFb, (UINTN)mScaledWidth * (UINTN)mScaledHeight * sizeof(UINT32));
+    }
+    FastFillPhysRect(0, 0, mPhysWidth, mPhysHeight, 0);
+  }
+  gBS->RestoreTPL(Tpl);
   return EFI_SUCCESS;
 }
 
@@ -220,20 +332,24 @@ DisplayBlt(
       mFrameBufferBltLibConfigure, BltBuffer, BltOperation, SourceX, SourceY,
       DestinationX, DestinationY, Width, Height, Delta);
 
-  if (!RETURN_ERROR(Status) && BltOperation != EfiBltVideoToBltBuffer) {
-    if (mUseScale15x) {
-      Scale15xRectToPhys(DestinationX, DestinationY, Width, Height);
+  if (!RETURN_ERROR(Status) && mActiveScale15 && BltOperation != EfiBltVideoToBltBuffer) {
+    if (BltOperation == EfiBltVideoFill && BltBuffer != NULL &&
+        (DestinationX & 1U) == 0 && (DestinationY & 1U) == 0 &&
+        (Width & 1U) == 0 && (Height & 1U) == 0)
+    {
+      // Direct 64-bit Write-Combining fill for aligned rectangles (e.g. full-screen clear!)
+      UINTN pxStart = (DestinationX >> 1) * 3;
+      UINTN pxEnd   = ((DestinationX + Width) >> 1) * 3;
+      UINTN pyStart = (DestinationY >> 1) * 3;
+      UINTN pyEnd   = ((DestinationY + Height) >> 1) * 3;
+      if (pxEnd > mPhysWidth)  pxEnd = mPhysWidth;
+      if (pyEnd > mPhysHeight) pyEnd = mPhysHeight;
+      UINT32 Color = ((UINT32)BltBuffer->Blue) |
+                     ((UINT32)BltBuffer->Green << 8) |
+                     ((UINT32)BltBuffer->Red << 16);
+      FastFillPhysRect(pxStart, pyStart, pxEnd, pyEnd, Color);
     } else {
-      UINTN yStart = DestinationY;
-      UINTN yEnd   = DestinationY + Height;
-      if (yEnd > mPhysHeight) {
-        yEnd = mPhysHeight;
-      }
-      if (yStart < yEnd) {
-        WriteBackDataCacheRange(
-            (VOID *)(mPhysFb + (yStart * mPhysWidth)),
-            (yEnd - yStart) * mPhysWidth * sizeof(UINT32));
-      }
+      Scale15xRectToPhys(DestinationX, DestinationY, Width, Height);
     }
   }
   gBS->RestoreTPL(Tpl);
@@ -266,21 +382,16 @@ SimpleFbDxeInitialize(
 
   UINT32 PhysFbSize = mPhysWidth * mPhysHeight * VNBYTES(VIDEO_BPP32);
 
-  // Use crisp 1.5x integer scaling (720x1280 -> 1080x1920) for comfortable BIOS/Shell readability
+  // Mode 0: Crisp anti-aliased 1.5x (720x1280 -> 1080x1920), Mode 1: Native 1080x1920 @ 0x90000000
   if ((mPhysWidth % 3) == 0 && (mPhysHeight % 3) == 0 && mPhysWidth >= 1080) {
-    mLogWidth  = (mPhysWidth * 2) / 3;
-    mLogHeight = (mPhysHeight * 2) / 3;
-    UINTN ShadowSize = (UINTN)mLogWidth * (UINTN)mLogHeight * VNBYTES(VIDEO_BPP32);
+    mScaledWidth  = (mPhysWidth * 2) / 3;
+    mScaledHeight = (mPhysHeight * 2) / 3;
+    UINTN ShadowSize = (UINTN)mScaledWidth * (UINTN)mScaledHeight * VNBYTES(VIDEO_BPP32);
     mShadowFb = AllocatePages(EFI_SIZE_TO_PAGES(ShadowSize));
     if (mShadowFb != NULL) {
       ZeroMem(mShadowFb, ShadowSize);
-      mUseScale15x = TRUE;
+      mHasScaleMode = TRUE;
     }
-  }
-
-  if (!mUseScale15x) {
-    mLogWidth  = mPhysWidth;
-    mLogHeight = mPhysHeight;
   }
 
   if (mDisplay.Mode == NULL) {
@@ -303,35 +414,12 @@ SimpleFbDxeInitialize(
     ZeroMem(mDisplay.Mode->Info, sizeof(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION));
   }
 
-  mDisplay.Mode->MaxMode                    = 1;
-  mDisplay.Mode->Mode                       = 0;
-  mDisplay.Mode->Info->Version              = 0;
-  mDisplay.Mode->Info->HorizontalResolution = mLogWidth;
-  mDisplay.Mode->Info->VerticalResolution   = mLogHeight;
-  mDisplay.Mode->Info->PixelsPerScanLine    = mLogWidth;
-  mDisplay.Mode->Info->PixelFormat          = PixelBlueGreenRedReserved8BitPerColor;
-  mDisplay.Mode->SizeOfInfo                 = sizeof(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION);
-  mDisplay.Mode->FrameBufferBase            = mUseScale15x
-                                                ? (EFI_PHYSICAL_ADDRESS)(UINTN)mShadowFb
-                                                : (EFI_PHYSICAL_ADDRESS)MipiFrameBufferAddr;
-  mDisplay.Mode->FrameBufferSize            = mLogWidth * mLogHeight * VNBYTES(VIDEO_BPP32);
-
-  Status = FrameBufferBltConfigure(
-      (VOID *)(UINTN)mDisplay.Mode->FrameBufferBase, mDisplay.Mode->Info,
-      mFrameBufferBltLibConfigure, &mFrameBufferBltLibConfigureSize);
-  if (Status == RETURN_BUFFER_TOO_SMALL) {
-    mFrameBufferBltLibConfigure = AllocatePool(mFrameBufferBltLibConfigureSize);
-    if (mFrameBufferBltLibConfigure != NULL) {
-      Status = FrameBufferBltConfigure(
-          (VOID *)(UINTN)mDisplay.Mode->FrameBufferBase, mDisplay.Mode->Info,
-          mFrameBufferBltLibConfigure, &mFrameBufferBltLibConfigureSize);
-    }
-  }
+  mDisplay.Mode->MaxMode = mHasScaleMode ? 2 : 1;
+  Status = ConfigureGopMode(0);
   ASSERT_EFI_ERROR(Status);
 
-  // Clear physical screen to black
-  ZeroMem((VOID *)mPhysFb, PhysFbSize);
-  WriteBackInvalidateDataCacheRange((VOID *)mPhysFb, PhysFbSize);
+  // Clear physical screen to black using fast 64-bit Write-Combining fill
+  FastFillPhysRect(0, 0, mPhysWidth, mPhysHeight, 0);
 
   Status = gBS->InstallMultipleProtocolInterfaces(
       &hUEFIDisplayHandle, &gEfiDevicePathProtocolGuid, &mDisplayDevicePath,
@@ -345,11 +433,14 @@ SimpleFbDxeInitialize(
     volatile UINT32 *SharedFlags = (volatile UINT32 *)(UINTN)(MipiFrameBufferAddr + PhysFbSize + 24);
     if (*SharedMagic == 0x544953534F54434FULL) {
       *SharedFlags |= 1U;
-      WriteBackDataCacheRange((VOID *)(UINTN)(MipiFrameBufferAddr + PhysFbSize), 32);
+      MemoryFence();
     }
   }
 
-  DEBUG((EFI_D_ERROR, "SimpleFbDxe: GOP installed (Logical %ux%u -> Phys %ux%u @ 0x%x, scale15x=%u): %r\n",
-         mLogWidth, mLogHeight, mPhysWidth, mPhysHeight, MipiFrameBufferAddr, mUseScale15x ? 1U : 0U, Status));
+  DEBUG((EFI_D_ERROR, "SimpleFbDxe: GOP installed (Modes=%u: Mode0=%ux%u AA1.5x, Mode1=%ux%u Native @ 0x%x WC): %r\n",
+         mDisplay.Mode->MaxMode,
+         mHasScaleMode ? mScaledWidth : mPhysWidth,
+         mHasScaleMode ? mScaledHeight : mPhysHeight,
+         mPhysWidth, mPhysHeight, MipiFrameBufferAddr, Status));
   return Status;
 }

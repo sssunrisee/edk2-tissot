@@ -1,14 +1,16 @@
 /** @file
   Open-Source Qualcomm MSM8953 SDHCI Block I/O DXE Driver for Xiaomi Mi A1 (tissot).
 
-  Supports:
-    - SDCC1 Internal eMMC (0x07824900, core 0x07824000):
-        Reuses aboot's already-tuned high-speed eMMC link when active.
-        Mounted READ-ONLY by default as anti-brick protection so UEFI/OS loaders
-        can read GPT/ESP/boot partitions safely without ever corrupting Android.
-    - SDCC2 External microSD (0x07864900, core 0x07864000):
-        Full Read/Write support for installing & booting Ubuntu ARM64 / Windows ARM64
-        safely from microSD without touching internal eMMC.
+  Follows exact Qualcomm MSM8953 SDHCI v4/MCI + GCC RCG2 hardware initialization
+  verified against torvalds/linux (sdhci-msm.c, gcc-msm8953.c, msm8953-xiaomi-tissot.dts)
+  and lk2nd (platform/msm_shared/sdhci_msm.c):
+    - SDCC1 Internal eMMC (HC=0x07824900, Core=0x07824000):
+        Clean 400 kHz -> 19.2 MHz XO (8-bit/1-bit) init, strictly READ-ONLY
+        as anti-brick protection so UEFI/GRUB/OS loaders can read GPT/ESP/boot
+        safely without ever corrupting Android/aboot/modem/persist.
+    - SDCC2 External microSD (HC=0x07864900, Core=0x07864000, CD=TLMM GPIO 133):
+        Full Read/Write support for safely installing & booting Ubuntu ARM64
+        (and Windows ARM64) on microSD with zero risk to internal eMMC.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -36,14 +38,37 @@
 #define GCC_SDCC2_APPS_CMD_RCGR  0x01843004ULL
 #define GCC_SDCC2_APPS_CBCR      0x01843018ULL
 #define GCC_SDCC2_AHB_CBCR       0x0184301CULL
+#define TISSOT_SDCC2_CD_GPIO_IN  0x01085004ULL  // TLMM GPIO 133 (active high per msm8953-xiaomi-tissot.dts)
 
-// Qualcomm SDCC vendor core registers
+// Qualcomm SDCC v4/MCI core registers (offsets from CoreBase, verified from sdhci_msm_mci_offset)
+#define CORE_MCI_VERSION         0x050ULL
 #define CORE_HC_MODE             0x078ULL
+#define CORE_HC_MODE_EN          (1U << 0)
+#define CORE_FF_CLK_SW_RST_DIS   (1U << 13)
 #define CORE_PWRCTL_STATUS       0x0DCULL
-#define CORE_PWRCTL_CLEAR        0x0E0ULL
+#define CORE_PWRCTL_MASK         0x0E0ULL
+#define CORE_PWRCTL_CLEAR        0x0E4ULL
 #define CORE_PWRCTL_CTL          0x0E8ULL
+#define CORE_PWRCTL_BUS_OFF      (1U << 0)
+#define CORE_PWRCTL_BUS_ON       (1U << 1)
+#define CORE_PWRCTL_IO_LOW       (1U << 2)
+#define CORE_PWRCTL_IO_HIGH      (1U << 3)
+#define CORE_PWRCTL_BUS_SUCCESS  (1U << 0)
+#define CORE_PWRCTL_IO_SUCCESS   (1U << 2)
 
-// Standard SDHCI v3/v4 registers (offsets from HC base)
+// Qualcomm SDCC v4/MCI vendor HC registers (offsets from HcBase, verified from sdhci_msm_mci_offset)
+#define HC_VENDOR_SPEC           0x10CULL
+#define HC_VENDOR_SPEC_POR_VAL   0x00000A9CU
+#define HC_VENDOR_CLK_PWRSAVE    (1U << 1)
+#define HC_VENDOR_IO_PAD_SW_EN   (1U << 15)
+#define HC_VENDOR_IO_PAD_SW      (1U << 16)
+#define HC_VENDOR_SELECT_IN_EN   (1U << 18)
+#define HC_VENDOR_SELECT_IN_MASK (7U << 19)
+#define HC_VENDOR_CAPS0          0x11CULL
+#define HC_CAPS_3_0V_MASK        (1U << 25)
+#define HC_CAPS_1_8V_MASK        (1U << 26)
+
+// Standard SDHCI v3/v4 registers (offsets from HcBase)
 #define SDHCI_BLOCK_SIZE         0x04ULL
 #define SDHCI_BLOCK_COUNT        0x06ULL
 #define SDHCI_ARGUMENT           0x08ULL
@@ -66,13 +91,13 @@
 #define SDHCI_ERR_INT_STATUS_EN  0x36ULL
 #define SDHCI_INT_SIGNAL_EN      0x38ULL
 #define SDHCI_ERR_INT_SIGNAL_EN  0x3AULL
+#define SDHCI_HOST_CONTROL2      0x3EULL
+#define SDHCI_CAPABILITIES0      0x40ULL
 #define SDHCI_HOST_VERSION       0xFEULL
 
 // PRESENT_STATE bits
 #define PRST_CMD_INHIBIT         (1U << 0)
 #define PRST_DAT_INHIBIT         (1U << 1)
-#define PRST_BUF_WR_EN           (1U << 10)
-#define PRST_BUF_RD_EN           (1U << 11)
 
 // INT_STATUS bits
 #define INT_CMD_COMPLETE         (1U << 0)
@@ -127,22 +152,42 @@ STATIC CONST EFI_GUID mSdDpGuid = {
   0x5E7A91C2, 0x4D2B, 0x4F83, { 0x8C, 0x16, 0x9A, 0x3F, 0x21, 0xE8, 0x95, 0x32 }
 };
 
+/**
+  Configure Qualcomm MSM8953 GCC SDCCx RCG2 clock rate (verified from gcc-msm8953.c & clk-rcg2.c).
+    - Is400kHz = TRUE : F(400000, P_XO, 12, 1, 4) -> 19.2 MHz / 12 * (1/4) = 400.000 kHz
+    - Is400kHz = FALSE: F(19200000, P_XO, 1, 0, 0) -> 19.2 MHz bypass (zero PLL/DLL dependency)
+**/
 STATIC
 BOOLEAN
-ConfigureSdccRcgXo (
-  IN UINT64  CmdRcgrReg
+SetSdccGccClockRate (
+  IN UINT64   CmdRcgrReg,
+  IN BOOLEAN  Is400kHz
   )
 {
-  // Select XO (19.2 MHz, SRC_SEL=0, HID_DIV=0, bypass mode) in CFG_RCGR (+4) and trigger UPDATE (bit 0)
-  MmioWrite32 (CmdRcgrReg + 4ULL, 0);
+  if (Is400kHz) {
+    // M=1, N=~(4-1)=0xFC, D=~(4)=0xFB, CFG_RCGR: MODE=2 (dual-edge), SRC=0 (XO), HID_DIV=2*12-1=0x17
+    MmioWrite32 (CmdRcgrReg + 0x08ULL, 0x00000001U);
+    MmioWrite32 (CmdRcgrReg + 0x0CULL, 0x000000FCU);
+    MmioWrite32 (CmdRcgrReg + 0x10ULL, 0x000000FBU);
+    MmioWrite32 (CmdRcgrReg + 0x04ULL, 0x00002017U);
+  } else {
+    // Bypass XO 19.2 MHz: M=0, N=0, D=0, CFG_RCGR=0
+    MmioWrite32 (CmdRcgrReg + 0x08ULL, 0x00000000U);
+    MmioWrite32 (CmdRcgrReg + 0x0CULL, 0x00000000U);
+    MmioWrite32 (CmdRcgrReg + 0x10ULL, 0x00000000U);
+    MmioWrite32 (CmdRcgrReg + 0x04ULL, 0x00000000U);
+  }
   MemoryFence ();
-  MmioWrite32 (CmdRcgrReg, MmioRead32 (CmdRcgrReg) | 1U);
+
+  // Set ROOT_EN (bit 1) + UPDATE (bit 0) so RCG updates cleanly even if branch is gated
+  MmioWrite32 (CmdRcgrReg, (MmioRead32 (CmdRcgrReg) | 0x03U));
   MemoryFence ();
+
   for (UINTN t = 0; t < 1000; t++) {
     if ((MmioRead32 (CmdRcgrReg) & 1U) == 0) {
       return TRUE;
     }
-    MicroSecondDelay (10);
+    MicroSecondDelay (5);
   }
   return FALSE;
 }
@@ -170,13 +215,46 @@ EnableGccClock (
 STATIC
 VOID
 HandleQcomPwrCtlIrq (
-  IN UINT64  CoreBase
+  IN UINT64   CoreBase,
+  IN BOOLEAN  WaitBrief
   )
 {
-  UINT32  Sts = MmioRead32 (CoreBase + CORE_PWRCTL_STATUS);
-  if (Sts != 0) {
+  UINT32  Sts = 0;
+  UINTN   WaitLoops = WaitBrief ? 200U : 1U;
+
+  for (UINTN w = 0; w < WaitLoops; w++) {
+    Sts = MmioRead32 (CoreBase + CORE_PWRCTL_STATUS) & 0x0FU;
+    if (Sts != 0) {
+      break;
+    }
+    if (WaitBrief) {
+      MicroSecondDelay (10);
+    }
+  }
+
+  if (Sts == 0) {
+    return;
+  }
+
+  // Clear status (retry up to 10 times per sdhci_msm_handle_pwr_irq HW errata)
+  for (UINTN r = 0; r < 10; r++) {
     MmioWrite32 (CoreBase + CORE_PWRCTL_CLEAR, Sts);
-    MmioWrite32 (CoreBase + CORE_PWRCTL_CTL, 1U); // PWRCTL_SUCCESS
+    MemoryFence ();
+    if ((MmioRead32 (CoreBase + CORE_PWRCTL_STATUS) & Sts) == 0) {
+      break;
+    }
+    MicroSecondDelay (10);
+  }
+
+  UINT32 Ack = 0;
+  if ((Sts & (CORE_PWRCTL_BUS_ON | CORE_PWRCTL_BUS_OFF)) != 0) {
+    Ack |= CORE_PWRCTL_BUS_SUCCESS;
+  }
+  if ((Sts & (CORE_PWRCTL_IO_LOW | CORE_PWRCTL_IO_HIGH)) != 0) {
+    Ack |= CORE_PWRCTL_IO_SUCCESS;
+  }
+  if (Ack != 0) {
+    MmioWrite32 (CoreBase + CORE_PWRCTL_CTL, Ack);
     MemoryFence ();
   }
 }
@@ -207,23 +285,28 @@ SdhciSendCmd (
   IN  UINT16   CmdFlags,
   IN  UINT16   XferMode,
   IN  UINT16   BlockCount,
-  OUT UINT32   *Resp OPTIONAL
+  OUT UINT32   *Resp OPTIONAL,
+  OUT UINT16   *ErrOut OPTIONAL
   )
 {
   UINTN   Timeout;
   UINT32  InhibitMask = PRST_CMD_INHIBIT;
 
+  if (ErrOut != NULL) {
+    *ErrOut = 0;
+  }
+
   if ((CmdFlags & CMD_DATA_PRESENT) != 0 || (CmdFlags & 0x03) == CMD_RESP_48_BUSY) {
     InhibitMask |= PRST_DAT_INHIBIT;
   }
 
-  for (Timeout = 0; Timeout < 50000; Timeout++) {
+  for (Timeout = 0; Timeout < 10000; Timeout++) {
     if ((MmioRead32 (HcBase + SDHCI_PRESENT_STATE) & InhibitMask) == 0) {
       break;
     }
     MicroSecondDelay (10);
   }
-  if (Timeout >= 50000) {
+  if (Timeout >= 10000) {
     SdhciResetCmdDat (HcBase);
     return EFI_TIMEOUT;
   }
@@ -242,12 +325,14 @@ SdhciSendCmd (
   MemoryFence ();
   MmioWrite16 (HcBase + SDHCI_COMMAND, (UINT16)(((UINT16)CmdIdx << 8) | CmdFlags));
 
-  for (Timeout = 0; Timeout < 50000; Timeout++) {
+  for (Timeout = 0; Timeout < 20000; Timeout++) {
     UINT16 IntSts = MmioRead16 (HcBase + SDHCI_INT_STATUS);
     if ((IntSts & INT_ERROR) != 0) {
       UINT16 Err = MmioRead16 (HcBase + SDHCI_ERR_INT_STATUS);
+      if (ErrOut != NULL) {
+        *ErrOut = Err;
+      }
       SdhciResetCmdDat (HcBase);
-      (VOID)Err;
       return EFI_DEVICE_ERROR;
     }
     if ((IntSts & INT_CMD_COMPLETE) != 0) {
@@ -256,7 +341,7 @@ SdhciSendCmd (
     }
     MicroSecondDelay (5);
   }
-  if (Timeout >= 50000) {
+  if (Timeout >= 20000) {
     SdhciResetCmdDat (HcBase);
     return EFI_TIMEOUT;
   }
@@ -271,9 +356,13 @@ SdhciSendCmd (
   }
 
   if ((CmdFlags & 0x03) == CMD_RESP_48_BUSY) {
-    for (Timeout = 0; Timeout < 100000; Timeout++) {
+    for (Timeout = 0; Timeout < 50000; Timeout++) {
       UINT16 IntSts = MmioRead16 (HcBase + SDHCI_INT_STATUS);
       if ((IntSts & INT_ERROR) != 0) {
+        UINT16 Err = MmioRead16 (HcBase + SDHCI_ERR_INT_STATUS);
+        if (ErrOut != NULL) {
+          *ErrOut = Err;
+        }
         SdhciResetCmdDat (HcBase);
         return EFI_DEVICE_ERROR;
       }
@@ -320,6 +409,7 @@ SdhciPioTransfer (
              CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN | CMD_DATA_PRESENT,
              XferMode,
              BlockCount,
+             NULL,
              NULL
              );
   if (EFI_ERROR (Status)) {
@@ -329,7 +419,7 @@ SdhciPioTransfer (
   UINT16 ReadyBit = IsWrite ? INT_BUF_WR_READY : INT_BUF_RD_READY;
 
   for (Blk = 0; Blk < BlockCount; Blk++) {
-    for (Timeout = 0; Timeout < 200000; Timeout++) {
+    for (Timeout = 0; Timeout < 100000; Timeout++) {
       UINT16 IntSts = MmioRead16 (HcBase + SDHCI_INT_STATUS);
       if ((IntSts & INT_ERROR) != 0) {
         SdhciResetCmdDat (HcBase);
@@ -341,7 +431,7 @@ SdhciPioTransfer (
       }
       MicroSecondDelay (2);
     }
-    if (Timeout >= 200000) {
+    if (Timeout >= 100000) {
       SdhciResetCmdDat (HcBase);
       return EFI_TIMEOUT;
     }
@@ -357,7 +447,7 @@ SdhciPioTransfer (
     }
   }
 
-  for (Timeout = 0; Timeout < 200000; Timeout++) {
+  for (Timeout = 0; Timeout < 100000; Timeout++) {
     UINT16 IntSts = MmioRead16 (HcBase + SDHCI_INT_STATUS);
     if ((IntSts & INT_ERROR) != 0) {
       SdhciResetCmdDat (HcBase);
@@ -369,7 +459,7 @@ SdhciPioTransfer (
     }
     MicroSecondDelay (2);
   }
-  if (Timeout >= 200000) {
+  if (Timeout >= 100000) {
     SdhciResetCmdDat (HcBase);
     return EFI_TIMEOUT;
   }
@@ -433,7 +523,6 @@ MsmSdhciReadBlocks (
 
     Status = SdhciPioTransfer (Dev->HcBase, Cmd, Arg, Chunk, FALSE, Dst);
     if (EFI_ERROR (Status)) {
-      // Retry once with single-block CMD17 fallback
       for (UINT16 i = 0; i < Chunk; i++) {
         UINT32 OneArg = Dev->HighCapacity ? (UINT32)(CurLba + i) : (UINT32)((CurLba + i) * SDHCI_BLOCK_LEN);
         Status = SdhciPioTransfer (Dev->HcBase, 17, OneArg, 1, FALSE, Dst + (i * SDHCI_BLOCK_LEN));
@@ -599,6 +688,84 @@ InstallSdhciBlockIo (
           Status));
 }
 
+/**
+  Initialize Qualcomm MSM8953 SDCC v4/MCI host controller per lk2nd sdhci_msm_init().
+**/
+STATIC
+VOID
+MsmSdhciInitHost (
+  IN UINT64   CoreBase,
+  IN UINT64   HcBase,
+  IN BOOLEAN  IsEmmc
+  )
+{
+  UINT32  VendorSpec;
+  UINT32  Caps0;
+
+  // 1. Reset VENDOR_SPEC to POR value (0xA9C), disable CLK_PWRSAVE & HC_SELECT_IN
+  VendorSpec  = HC_VENDOR_SPEC_POR_VAL;
+  VendorSpec &= ~(HC_VENDOR_CLK_PWRSAVE | HC_VENDOR_SELECT_IN_EN | HC_VENDOR_SELECT_IN_MASK);
+  MmioWrite32 (HcBase + HC_VENDOR_SPEC, VendorSpec);
+  MemoryFence ();
+
+  // 2. Enable Qualcomm SDHCI HC mode + FF_CLK_SW_RST_DIS in CORE_HC_MODE (0x78)
+  MmioWrite32 (CoreBase + CORE_HC_MODE, CORE_HC_MODE_EN);
+  MemoryFence ();
+  MmioWrite32 (CoreBase + CORE_HC_MODE, CORE_HC_MODE_EN | CORE_FF_CLK_SW_RST_DIS);
+  MemoryFence ();
+
+  // 3. Software Reset ALL + acknowledge any pending PWRCTL handshake
+  MmioWrite8 (HcBase + SDHCI_SW_RESET, 0x01);
+  for (UINTN t = 0; t < 2000; t++) {
+    if ((MmioRead8 (HcBase + SDHCI_SW_RESET) & 0x01) == 0) {
+      break;
+    }
+    MicroSecondDelay (10);
+  }
+  HandleQcomPwrCtlIrq (CoreBase, TRUE);
+
+  // 4. Re-apply clean VENDOR_SPEC (enable 1.8V IO pad switch for eMMC)
+  VendorSpec  = HC_VENDOR_SPEC_POR_VAL;
+  VendorSpec &= ~(HC_VENDOR_CLK_PWRSAVE | HC_VENDOR_SELECT_IN_EN | HC_VENDOR_SELECT_IN_MASK);
+  if (IsEmmc) {
+    VendorSpec |= HC_VENDOR_IO_PAD_SW_EN | HC_VENDOR_IO_PAD_SW;
+  }
+  MmioWrite32 (HcBase + HC_VENDOR_SPEC, VendorSpec);
+
+  // 5. Advertise voltage capability in VENDOR_SPECIFIC_CAPABILITIES0 (0x11C)
+  Caps0 = MmioRead32 (HcBase + SDHCI_CAPABILITIES0);
+  MmioWrite32 (HcBase + HC_VENDOR_CAPS0, Caps0 | (IsEmmc ? HC_CAPS_1_8V_MASK : HC_CAPS_3_0V_MASK));
+
+  // 6. Mask PWRCTL IRQs in GIC (we poll), reset HOST_CONTROL & HOST_CONTROL2 (clears HS400/SDR50!)
+  MmioWrite32 (CoreBase + CORE_PWRCTL_MASK, 0x0FU);
+  MmioWrite8 (HcBase + SDHCI_HOST_CONTROL, 0x00);
+  MmioWrite16 (HcBase + SDHCI_HOST_CONTROL2, 0x0000);
+
+  // 7. Power ON bus (1.8V=0x0B for eMMC, 3.0V=0x0D for microSD) + immediately ack PWRCTL!
+  MmioWrite8 (HcBase + SDHCI_POWER_CONTROL, IsEmmc ? 0x0B : 0x0D);
+  MemoryFence ();
+  HandleQcomPwrCtlIrq (CoreBase, TRUE);
+
+  // 8. Enable internal clock & SD clock (frequency is controlled directly by GCC RCG2!)
+  MmioWrite16 (HcBase + SDHCI_CLOCK_CONTROL, 0x0001);
+  for (UINTN t = 0; t < 2000; t++) {
+    if ((MmioRead16 (HcBase + SDHCI_CLOCK_CONTROL) & 0x0002) != 0) {
+      break;
+    }
+    MicroSecondDelay (10);
+  }
+  MmioWrite16 (HcBase + SDHCI_CLOCK_CONTROL, 0x0005); // IntClkEn | SDClkEn
+  MmioWrite8 (HcBase + SDHCI_TIMEOUT_CONTROL, 0x0E);
+  MmioWrite16 (HcBase + SDHCI_INT_STATUS_EN, 0xFFFF);
+  MmioWrite16 (HcBase + SDHCI_ERR_INT_STATUS_EN, 0xFFFF);
+  MmioWrite16 (HcBase + SDHCI_INT_SIGNAL_EN, 0);
+  MmioWrite16 (HcBase + SDHCI_ERR_INT_SIGNAL_EN, 0);
+  MmioWrite16 (HcBase + SDHCI_INT_STATUS, 0xFFFF);
+  MmioWrite16 (HcBase + SDHCI_ERR_INT_STATUS, 0xFFFF);
+  MemoryFence ();
+  MicroSecondDelay (2000);
+}
+
 STATIC
 VOID
 ProbeEmmcSdcc1 (
@@ -607,86 +774,98 @@ ProbeEmmcSdcc1 (
 {
   EFI_STATUS  Status;
   UINT32      Resp[4];
-  UINT16      Rca = 0;
+  UINT16      Err = 0;
+  UINT16      Rca = 2;
   UINT8       ExtCsd[512];
   UINT64      Sectors = 0;
-  UINT16      HostVer;
-  UINT16      ClkCtl;
 
+  // Set GCC SDCC1 clock to exact 400 kHz for clean eMMC identification
+  SetSdccGccClockRate (GCC_SDCC1_APPS_CMD_RCGR, TRUE);
   if (!EnableGccClock (GCC_SDCC1_AHB_CBCR) || !EnableGccClock (GCC_SDCC1_APPS_CBCR)) {
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) clocks OFF (AHB=0x%08x APPS=0x%08x), skipping safely\n",
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) clocks OFF (AHB=0x%08x APPS=0x%08x), skipping\n",
             MmioRead32 (GCC_SDCC1_AHB_CBCR), MmioRead32 (GCC_SDCC1_APPS_CBCR)));
     return;
   }
-  HandleQcomPwrCtlIrq (SDCC1_CORE_BASE);
 
-  HostVer = MmioRead16 (SDCC1_HC_BASE + SDHCI_HOST_VERSION);
-  ClkCtl  = MmioRead16 (SDCC1_HC_BASE + SDHCI_CLOCK_CONTROL);
-  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) Ver=0x%04x Clk=0x%04x Prst=0x%08x\n",
-          HostVer, ClkCtl, MmioRead32 (SDCC1_HC_BASE + SDHCI_PRESENT_STATE)));
+  MsmSdhciInitHost (SDCC1_CORE_BASE, SDCC1_HC_BASE, TRUE);
 
-  // Enable polled interrupt status bits (no IRQ signals) and max data timeout
-  MmioWrite8 (SDCC1_HC_BASE + SDHCI_TIMEOUT_CONTROL, 0x0E);
-  MmioWrite16 (SDCC1_HC_BASE + SDHCI_INT_STATUS_EN, 0xFFFF);
-  MmioWrite16 (SDCC1_HC_BASE + SDHCI_ERR_INT_STATUS_EN, 0xFFFF);
-  MmioWrite16 (SDCC1_HC_BASE + SDHCI_INT_SIGNAL_EN, 0);
-  MmioWrite16 (SDCC1_HC_BASE + SDHCI_ERR_INT_SIGNAL_EN, 0);
-  SdhciResetCmdDat (SDCC1_HC_BASE);
+  DEBUG ((DEBUG_ERROR,
+          "Msm8953SdhciDxe: SDCC1(eMMC) init Ver=0x%04x CoreVer=0x%08x HcMode=0x%x VSpec=0x%x Prst=0x%08x\n",
+          MmioRead16 (SDCC1_HC_BASE + SDHCI_HOST_VERSION),
+          MmioRead32 (SDCC1_CORE_BASE + CORE_MCI_VERSION),
+          MmioRead32 (SDCC1_CORE_BASE + CORE_HC_MODE),
+          MmioRead32 (SDCC1_HC_BASE + HC_VENDOR_SPEC),
+          MmioRead32 (SDCC1_HC_BASE + SDHCI_PRESENT_STATE)));
 
-  // First try reusing aboot's already-initialized eMMC card (aboot uses RCA=2 or RCA=1)
-  CONST UINT16 CandidateRcas[] = { 2, 1 };
-  for (UINTN i = 0; i < ARRAY_SIZE (CandidateRcas); i++) {
-    Status = SdhciSendCmd (
-               SDCC1_HC_BASE,
-               13,
-               ((UINT32)CandidateRcas[i]) << 16,
-               CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN,
-               0,
-               0,
-               Resp
-               );
-    if (!EFI_ERROR (Status)) {
-      UINT32 State = (Resp[0] >> 9) & 0x0FU;
-      Rca = CandidateRcas[i];
-      DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) live from aboot! RCA=%u State=%u R1=0x%08x\n",
-              Rca, State, Resp[0]));
-      if (State == 3) { // STBY -> select card into TRAN
-        SdhciSendCmd (SDCC1_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, NULL);
-      }
+  // CMD0: GO_IDLE_STATE
+  Status = SdhciSendCmd (SDCC1_HC_BASE, 0, 0, CMD_RESP_NONE, 0, 0, NULL, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD0 failed: %r (err=0x%04x)\n", Status, Err));
+    return;
+  }
+  MicroSecondDelay (2000);
+
+  // CMD1: SEND_OP_COND (poll up to ~500 ms; bail immediately on HW timeout)
+  Resp[0] = 0;
+  for (UINTN t = 0; t < 100; t++) {
+    Status = SdhciSendCmd (SDCC1_HC_BASE, 1, 0x40FF8080U, CMD_RESP_48, 0, 0, Resp, &Err);
+    if (Status == EFI_TIMEOUT) {
+      DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD1 HW timeout on try %u\n", (UINT32)t));
+      return;
+    }
+    if (!EFI_ERROR (Status) && (Resp[0] & (1U << 31)) != 0) {
       break;
     }
-  }
-
-  if (Rca == 0) {
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) not pre-selected, probing CMD0/CMD1...\n"));
-    SdhciSendCmd (SDCC1_HC_BASE, 0, 0, CMD_RESP_NONE, 0, 0, NULL);
     MicroSecondDelay (5000);
-    for (UINTN t = 0; t < 200; t++) {
-      Status = SdhciSendCmd (SDCC1_HC_BASE, 1, 0x40FF8080U, CMD_RESP_48, 0, 0, Resp);
-      if (!EFI_ERROR (Status) && (Resp[0] & (1U << 31)) != 0) {
-        break;
-      }
-      MicroSecondDelay (5000);
-    }
-    if (EFI_ERROR (Status) || (Resp[0] & (1U << 31)) == 0) {
-      DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) CMD1 failed: %r\n", Status));
-      return;
-    }
-    if (EFI_ERROR (SdhciSendCmd (SDCC1_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp))) {
-      return;
-    }
-    Rca = 2;
-    if (EFI_ERROR (SdhciSendCmd (SDCC1_HC_BASE, 3, ((UINT32)Rca) << 16, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp))) {
-      return;
-    }
-    if (EFI_ERROR (SdhciSendCmd (SDCC1_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp))) {
-      return;
-    }
+  }
+  if (EFI_ERROR (Status) || (Resp[0] & (1U << 31)) == 0) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD1 failed: %r (err=0x%04x OCR=0x%08x)\n", Status, Err, Resp[0]));
+    return;
   }
 
-  // Read EXT_CSD via CMD8 to get exact sector count
+  BOOLEAN HighCap = ((Resp[0] & (1U << 30)) != 0);
+
+  // CMD2: ALL_SEND_CID
+  Status = SdhciSendCmd (SDCC1_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD2 failed: %r (err=0x%04x)\n", Status, Err));
+    return;
+  }
+
+  // CMD3: SET_RELATIVE_ADDR (RCA=2)
+  Status = SdhciSendCmd (SDCC1_HC_BASE, 3, ((UINT32)Rca) << 16, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD3 failed: %r (err=0x%04x)\n", Status, Err));
+    return;
+  }
+
+  // CMD7: SELECT_CARD
+  Status = SdhciSendCmd (SDCC1_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD7 failed: %r (err=0x%04x)\n", Status, Err));
+    return;
+  }
+
+  // Switch GCC SDCC1 clock to rock-solid 19.2 MHz XO bypass for fast data transfers!
+  SetSdccGccClockRate (GCC_SDCC1_APPS_CMD_RCGR, FALSE);
+  MicroSecondDelay (500);
+
+  // Switch eMMC to 8-bit bus width (CMD6: BUS_WIDTH[183]=2) for ~15 MB/s PIO throughput
+  Status = SdhciSendCmd (SDCC1_HC_BASE, 6, 0x03B70200U, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
+  if (!EFI_ERROR (Status)) {
+    MmioWrite8 (SDCC1_HC_BASE + SDHCI_HOST_CONTROL, 0x20); // EXT_DATA_WIDTH = 8-bit
+    MicroSecondDelay (500);
+  }
+
+  // CMD8: Read EXT_CSD to get exact sector count (and verify 8-bit data path!)
   ZeroMem (ExtCsd, sizeof (ExtCsd));
   Status = SdhciPioTransfer (SDCC1_HC_BASE, 8, 0, 1, FALSE, ExtCsd);
+  if (EFI_ERROR (Status) && (MmioRead8 (SDCC1_HC_BASE + SDHCI_HOST_CONTROL) & 0x20) != 0) {
+    // Fallback cleanly to 1-bit mode if 8-bit had any CRC/timing issue
+    SdhciSendCmd (SDCC1_HC_BASE, 6, 0x03B70000U, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, NULL, NULL);
+    MmioWrite8 (SDCC1_HC_BASE + SDHCI_HOST_CONTROL, 0x00);
+    Status = SdhciPioTransfer (SDCC1_HC_BASE, 8, 0, 1, FALSE, ExtCsd);
+  }
   if (!EFI_ERROR (Status)) {
     Sectors = (UINT64)ExtCsd[212] |
               ((UINT64)ExtCsd[213] << 8) |
@@ -694,25 +873,33 @@ ProbeEmmcSdcc1 (
               ((UINT64)ExtCsd[215] << 24);
   }
   if (Sectors == 0) {
-    // Fallback safe default (32 GiB) if EXT_CSD unavailable
     Sectors = 61071360ULL;
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 EXT_CSD read returned %r, using fallback Sectors=%lu\n", Status, Sectors));
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 EXT_CSD returned %r, using fallback Sectors=%lu\n", Status, Sectors));
   }
 
-  // Verify sector 0 (MBR/GPT) is readable cleanly before exposing BlockIo
-  Status = SdhciPioTransfer (SDCC1_HC_BASE, 17, 0, 1, FALSE, ExtCsd);
-  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 LBA0 read test: %r (sig=%02x %02x)\n",
-          Status, ExtCsd[510], ExtCsd[511]));
+  // Verify LBA0 (protective MBR) & LBA1 (EFI PART GPT header) are readable cleanly
+  UINT8 GptBuf[1024];
+  CHAR8 GptSig[9];
+  ZeroMem (GptBuf, sizeof (GptBuf));
+  Status = SdhciPioTransfer (SDCC1_HC_BASE, 17, 0, 1, FALSE, &GptBuf[0]);
+  if (!EFI_ERROR (Status)) {
+    SdhciPioTransfer (SDCC1_HC_BASE, 17, HighCap ? 1U : 512U, 1, FALSE, &GptBuf[512]);
+  }
+  CopyMem (GptSig, &GptBuf[512], 8);
+  GptSig[8] = '\0';
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 LBA0/GPT verify: %r (MBR=%02x %02x GPT=%a Bus=%ubit)\n",
+          Status, GptBuf[510], GptBuf[511], GptSig,
+          (MmioRead8 (SDCC1_HC_BASE + SDHCI_HOST_CONTROL) & 0x20) ? 8U : 1U));
   if (EFI_ERROR (Status)) {
     return;
   }
 
-  // Install eMMC strictly READ-ONLY to protect Android/aboot/persist from accidental bricking
+  // Install eMMC strictly READ-ONLY to protect Android/aboot/modem/persist from accidental bricking
   InstallSdhciBlockIo (
     SDCC1_HC_BASE,
     SDCC1_CORE_BASE,
     Rca,
-    TRUE,
+    HighCap,
     TRUE,
     TRUE,  // ReadOnly = TRUE (anti-brick!)
     Sectors,
@@ -729,66 +916,46 @@ ProbeMicroSdSdcc2 (
 {
   EFI_STATUS  Status;
   UINT32      Resp[4];
+  UINT16      Err = 0;
   UINT16      Rca = 0;
   UINT64      Sectors = 0;
   BOOLEAN     HighCap = FALSE;
   UINT8       TestBuf[512];
+  UINT32      CdGpio;
 
-  ConfigureSdccRcgXo (GCC_SDCC2_APPS_CMD_RCGR);
+  // Check Mi A1 microSD Card Detect pin (TLMM GPIO 133, active-high per msm8953-xiaomi-tissot.dts)
+  CdGpio = MmioRead32 (TISSOT_SDCC2_CD_GPIO_IN) & 1U;
+
+  SetSdccGccClockRate (GCC_SDCC2_APPS_CMD_RCGR, TRUE);
   if (!EnableGccClock (GCC_SDCC2_AHB_CBCR) || !EnableGccClock (GCC_SDCC2_APPS_CBCR)) {
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) clocks OFF (AHB=0x%08x APPS=0x%08x), skipping safely\n",
-            MmioRead32 (GCC_SDCC2_AHB_CBCR), MmioRead32 (GCC_SDCC2_APPS_CBCR)));
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) CD_GPIO133=%u clocks OFF (AHB=0x%08x APPS=0x%08x), skipping safely\n",
+            CdGpio, MmioRead32 (GCC_SDCC2_AHB_CBCR), MmioRead32 (GCC_SDCC2_APPS_CBCR)));
     return;
   }
 
-  // Enable Qualcomm SDHCI HC mode & handle PWRCTL handshake
-  MmioWrite32 (SDCC2_CORE_BASE + CORE_HC_MODE, MmioRead32 (SDCC2_CORE_BASE + CORE_HC_MODE) | 0x05U);
-  HandleQcomPwrCtlIrq (SDCC2_CORE_BASE);
+  MsmSdhciInitHost (SDCC2_CORE_BASE, SDCC2_HC_BASE, FALSE);
 
-  // Software reset all on SDCC2
-  MmioWrite8 (SDCC2_HC_BASE + SDHCI_SW_RESET, 0x01);
-  for (UINTN t = 0; t < 1000; t++) {
-    if ((MmioRead8 (SDCC2_HC_BASE + SDHCI_SW_RESET) & 0x01) == 0) {
-      break;
-    }
-    MicroSecondDelay (10);
-  }
-  HandleQcomPwrCtlIrq (SDCC2_CORE_BASE);
-
-  // Power on 3.3V bus & enable 400kHz identification clock (divider 0x80)
-  MmioWrite8 (SDCC2_HC_BASE + SDHCI_POWER_CONTROL, 0x0F);
-  HandleQcomPwrCtlIrq (SDCC2_CORE_BASE);
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL, 0x8001); // IntClkEn + div
-  for (UINTN t = 0; t < 1000; t++) {
-    if ((MmioRead16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL) & 0x02) != 0) {
-      break;
-    }
-    MicroSecondDelay (10);
-  }
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL, 0x8007); // SDClkEn
-  MmioWrite8 (SDCC2_HC_BASE + SDHCI_TIMEOUT_CONTROL, 0x0E);
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_INT_STATUS_EN, 0xFFFF);
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_ERR_INT_STATUS_EN, 0xFFFF);
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_INT_SIGNAL_EN, 0);
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_ERR_INT_SIGNAL_EN, 0);
+  // CMD0 -> CMD8 (SD v2.0 voltage check)
+  SdhciSendCmd (SDCC2_HC_BASE, 0, 0, CMD_RESP_NONE, 0, 0, NULL, NULL);
   MicroSecondDelay (2000);
-
-  // CMD0 -> CMD8 (voltage check)
-  SdhciSendCmd (SDCC2_HC_BASE, 0, 0, CMD_RESP_NONE, 0, 0, NULL);
-  MicroSecondDelay (2000);
-  Status = SdhciSendCmd (SDCC2_HC_BASE, 8, 0x000001AAU, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp);
+  Status = SdhciSendCmd (SDCC2_HC_BASE, 8, 0x000001AAU, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
   if (EFI_ERROR (Status)) {
-    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) no card detected (CMD8=%r)\n", Status));
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) CD_GPIO133=%u no card detected (CMD8=%r err=0x%04x)\n",
+            CdGpio, Status, Err));
     return;
   }
 
   // ACMD41 loop (up to ~500 ms)
+  Resp[0] = 0;
   for (UINTN t = 0; t < 100; t++) {
-    Status = SdhciSendCmd (SDCC2_HC_BASE, 55, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp);
+    Status = SdhciSendCmd (SDCC2_HC_BASE, 55, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, &Err);
     if (EFI_ERROR (Status)) {
       return;
     }
-    Status = SdhciSendCmd (SDCC2_HC_BASE, 41, 0x40FF8000U, CMD_RESP_48, 0, 0, Resp);
+    Status = SdhciSendCmd (SDCC2_HC_BASE, 41, 0x40FF8000U, CMD_RESP_48, 0, 0, Resp, &Err);
+    if (Status == EFI_TIMEOUT) {
+      return;
+    }
     if (!EFI_ERROR (Status) && (Resp[0] & (1U << 31)) != 0) {
       HighCap = ((Resp[0] & (1U << 30)) != 0);
       break;
@@ -800,59 +967,56 @@ ProbeMicroSdSdcc2 (
     return;
   }
 
-  // CMD2 (ALL_SEND_CID) -> CMD3 (SEND_RELATIVE_ADDR)
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp))) {
+  // CMD2 (CID) -> CMD3 (publish RCA) -> CMD9 (CSD for exact capacity)
+  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, NULL))) {
     return;
   }
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 3, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp))) {
+  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 3, 0, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
     return;
   }
   Rca = (UINT16)(Resp[0] >> 16);
 
-  // CMD9 (SEND_CSD) -> decode SD v2.0 C_SIZE
-  if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 9, ((UINT32)Rca) << 16, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp))) {
-    // SDHCI shifts 136-bit response right by 8 bits (no CRC byte)
-    UINT32 CsdStruct = (Resp[3] >> 22) & 0x3U;
+  if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 9, ((UINT32)Rca) << 16, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, NULL))) {
+    UINT32 CsdStruct = (Resp[3] >> 22) & 0x03U;
     if (CsdStruct == 1) {
-      UINT64 CSize = (((UINT64)(Resp[2] & 0x3FU)) << 16) | ((UINT64)(Resp[1] >> 16) & 0xFFFFU);
+      UINT64 CSize = (((UINT64)(Resp[2] & 0x3FU)) << 16) | (((UINT64)Resp[1] >> 16) & 0xFFFFULL);
       Sectors = (CSize + 1ULL) * 1024ULL;
     }
   }
   if (Sectors == 0) {
-    Sectors = 31116288ULL; // Fallback 16 GB
+    Sectors = 31116288ULL; // Safe 16GB fallback
   }
 
-  // CMD7 (SELECT_CARD) -> CMD16 (SET_BLOCKLEN = 512)
-  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp))) {
+  // CMD7 (SELECT_CARD)
+  if (EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 7, ((UINT32)Rca) << 16, CMD_RESP_48_BUSY | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
     return;
   }
-  SdhciSendCmd (SDCC2_HC_BASE, 16, SDHCI_BLOCK_LEN, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, NULL);
 
-  // Bump SDCC2 clock to fast data rate (divider 2)
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL, 0x0201);
-  for (UINTN t = 0; t < 1000; t++) {
-    if ((MmioRead16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL) & 0x02) != 0) {
-      break;
+  // Switch GCC SDCC2 to 19.2 MHz XO bypass + enable 4-bit bus width (ACMD6)
+  SetSdccGccClockRate (GCC_SDCC2_APPS_CMD_RCGR, FALSE);
+  MicroSecondDelay (500);
+  if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 55, ((UINT32)Rca) << 16, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
+    if (!EFI_ERROR (SdhciSendCmd (SDCC2_HC_BASE, 6, 2, CMD_RESP_48 | CMD_CRC_EN | CMD_IDX_EN, 0, 0, Resp, NULL))) {
+      MmioWrite8 (SDCC2_HC_BASE + SDHCI_HOST_CONTROL, 0x02); // 4-bit width
     }
-    MicroSecondDelay (10);
   }
-  MmioWrite16 (SDCC2_HC_BASE + SDHCI_CLOCK_CONTROL, 0x0207);
 
-  // Test reading LBA 0
+  ZeroMem (TestBuf, sizeof (TestBuf));
   Status = SdhciPioTransfer (SDCC2_HC_BASE, 17, 0, 1, FALSE, TestBuf);
-  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) LBA0 read test: %r (sig=%02x %02x)\n",
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) LBA0 test: %r (sig=%02x %02x)\n",
           Status, TestBuf[510], TestBuf[511]));
   if (EFI_ERROR (Status)) {
     return;
   }
 
+  // Install microSD READ/WRITE for Ubuntu / Windows ARM64 dual-boot without risking eMMC!
   InstallSdhciBlockIo (
     SDCC2_HC_BASE,
     SDCC2_CORE_BASE,
     Rca,
     HighCap,
     FALSE,
-    FALSE, // Read/Write enabled on removable microSD!
+    FALSE, // ReadOnly = FALSE (microSD is safe to write!)
     Sectors,
     &mSdDpGuid,
     "SDCC2-microSD"
@@ -866,6 +1030,7 @@ Msm8953SdhciDxeEntryPoint (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: Probing MSM8953 SDCC1 (eMMC Read-Only) and SDCC2 (microSD R/W)...\n"));
   ProbeEmmcSdcc1 ();
   ProbeMicroSdSdcc2 ();
   return EFI_SUCCESS;
