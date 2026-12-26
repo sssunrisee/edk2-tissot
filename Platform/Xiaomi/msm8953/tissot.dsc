@@ -28,6 +28,14 @@
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleWidth|1080
   gQcomTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|1920
 
+  # Simple Init (240 DPI matches 720x1280 1.5x-scaled logical GOP so all labels fit cleanly)
+  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|240
+
+  gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
+  gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
+  gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"tissot"
+
+[PcdsPatchableInModule.common]
   # Full portrait 80x50 console & BIOS Setup Menu (supported natively by both GraphicsConsole & TerminalDxe)
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutColumn|80
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutRow|50
@@ -37,13 +45,6 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|1280
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoHorizontalResolution|720
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoVerticalResolution|1280
-
-  # Simple Init (240 DPI matches 720x1280 1.5x-scaled logical GOP so all labels fit cleanly)
-  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|240
-
-  gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Xiaomi"
-  gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"Mi A1"
-  gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"tissot"
 
 [LibraryClasses.common]
   # Anti-reboot debug trap: intercept all ResetSystem calls and freeze in Live USB Monitor
