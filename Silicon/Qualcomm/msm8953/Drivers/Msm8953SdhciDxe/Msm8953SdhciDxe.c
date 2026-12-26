@@ -40,6 +40,12 @@
 #define GCC_SDCC2_AHB_CBCR       0x0184301CULL
 #define TISSOT_SDCC2_CD_GPIO_IN  0x01085004ULL  // TLMM GPIO 133 (active high per msm8953-xiaomi-tissot.dts)
 
+// MSM8953 TLMM SDCC pad drive-strength & pull-up control (verified from lk2nd msm8953 iomap.h & gpio.h)
+#define TLMM_SDC1_HDRV_PULL_CTL  0x0110A000ULL
+#define TLMM_SDC2_HDRV_PULL_CTL  0x01109000ULL
+// CLK=16mA/no-pull, CMD=10mA/pull-up, DATA=10mA/pull-up, RCLK=pull-down -> 0x00009FE4
+#define TLMM_SDC_HDRV_PULL_VAL   0x00009FE4U
+
 // Qualcomm SDCC v4/MCI core registers (offsets from CoreBase, verified from sdhci_msm_mci_offset)
 #define CORE_MCI_VERSION         0x050ULL
 #define CORE_HC_MODE             0x078ULL
@@ -58,7 +64,7 @@
 
 // Qualcomm SDCC v4/MCI vendor HC registers (offsets from HcBase, verified from sdhci_msm_mci_offset)
 #define HC_VENDOR_SPEC           0x10CULL
-#define HC_VENDOR_SPEC_POR_VAL   0x00000A9CU
+#define HC_VENDOR_SPEC_LK2ND_VAL 0x00000A1CU
 #define HC_VENDOR_CLK_PWRSAVE    (1U << 1)
 #define HC_VENDOR_IO_PAD_SW_EN   (1U << 15)
 #define HC_VENDOR_IO_PAD_SW      (1U << 16)
@@ -702,8 +708,8 @@ MsmSdhciInitHost (
   UINT32  VendorSpec;
   UINT32  Caps0;
 
-  // 1. Reset VENDOR_SPEC to POR value (0xA9C), disable CLK_PWRSAVE & HC_SELECT_IN
-  VendorSpec  = HC_VENDOR_SPEC_POR_VAL;
+  // 1. Reset VENDOR_SPEC to exact lk2nd MSM8953 value (0xA1C), disable CLK_PWRSAVE & HC_SELECT_IN
+  VendorSpec  = HC_VENDOR_SPEC_LK2ND_VAL;
   VendorSpec &= ~(HC_VENDOR_CLK_PWRSAVE | HC_VENDOR_SELECT_IN_EN | HC_VENDOR_SELECT_IN_MASK);
   MmioWrite32 (HcBase + HC_VENDOR_SPEC, VendorSpec);
   MemoryFence ();
@@ -724,12 +730,9 @@ MsmSdhciInitHost (
   }
   HandleQcomPwrCtlIrq (CoreBase, TRUE);
 
-  // 4. Re-apply clean VENDOR_SPEC (enable 1.8V IO pad switch for eMMC)
-  VendorSpec  = HC_VENDOR_SPEC_POR_VAL;
+  // 4. Re-apply clean lk2nd VENDOR_SPEC (0xA1C; MSM8953 SDCC1 uses dedicated 1.8V pads, no io_switch!)
+  VendorSpec  = HC_VENDOR_SPEC_LK2ND_VAL;
   VendorSpec &= ~(HC_VENDOR_CLK_PWRSAVE | HC_VENDOR_SELECT_IN_EN | HC_VENDOR_SELECT_IN_MASK);
-  if (IsEmmc) {
-    VendorSpec |= HC_VENDOR_IO_PAD_SW_EN | HC_VENDOR_IO_PAD_SW;
-  }
   MmioWrite32 (HcBase + HC_VENDOR_SPEC, VendorSpec);
 
   // 5. Advertise voltage capability in VENDOR_SPECIFIC_CAPABILITIES0 (0x11C)
@@ -779,6 +782,10 @@ ProbeEmmcSdcc1 (
   UINT8       ExtCsd[512];
   UINT64      Sectors = 0;
 
+  // Configure TLMM SDC1 pad drive-strength & pull-ups (verified from lk2nd target/msm8953/init.c)
+  MmioWrite32 (TLMM_SDC1_HDRV_PULL_CTL, TLMM_SDC_HDRV_PULL_VAL);
+  MemoryFence ();
+
   // Set GCC SDCC1 clock to exact 400 kHz for clean eMMC identification
   SetSdccGccClockRate (GCC_SDCC1_APPS_CMD_RCGR, TRUE);
   if (!EnableGccClock (GCC_SDCC1_AHB_CBCR) || !EnableGccClock (GCC_SDCC1_APPS_CBCR)) {
@@ -824,9 +831,13 @@ ProbeEmmcSdcc1 (
   }
 
   BOOLEAN HighCap = ((Resp[0] & (1U << 30)) != 0);
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD1 OK! OCR=0x%08x HighCap=%u\n", Resp[0], HighCap ? 1U : 0U));
 
-  // CMD2: ALL_SEND_CID
+  // CMD2: ALL_SEND_CID (fallback without CMD_CRC_EN if controller flags R2 CRC)
   Status = SdhciSendCmd (SDCC1_HC_BASE, 2, 0, CMD_RESP_136 | CMD_CRC_EN, 0, 0, Resp, &Err);
+  if (EFI_ERROR (Status) && Err == 0x0002U) {
+    Status = SdhciSendCmd (SDCC1_HC_BASE, 2, 0, CMD_RESP_136, 0, 0, Resp, &Err);
+  }
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1 CMD2 failed: %r (err=0x%04x)\n", Status, Err));
     return;
@@ -923,6 +934,10 @@ ProbeMicroSdSdcc2 (
   UINT8       TestBuf[512];
   UINT32      CdGpio;
 
+  // Configure TLMM SDC2 pad drive-strength & pull-ups (verified from lk2nd target/msm8953/init.c)
+  MmioWrite32 (TLMM_SDC2_HDRV_PULL_CTL, TLMM_SDC_HDRV_PULL_VAL);
+  MemoryFence ();
+
   // Check Mi A1 microSD Card Detect pin (TLMM GPIO 133, active-high per msm8953-xiaomi-tissot.dts)
   CdGpio = MmioRead32 (TISSOT_SDCC2_CD_GPIO_IN) & 1U;
 
@@ -934,6 +949,8 @@ ProbeMicroSdSdcc2 (
   }
 
   MsmSdhciInitHost (SDCC2_CORE_BASE, SDCC2_HC_BASE, FALSE);
+  DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) CD_GPIO133=%u Prst=0x%08x VSpec=0x%x\n",
+          CdGpio, MmioRead32 (SDCC2_HC_BASE + SDHCI_PRESENT_STATE), MmioRead32 (SDCC2_HC_BASE + HC_VENDOR_SPEC)));
 
   // CMD0 -> CMD8 (SD v2.0 voltage check)
   SdhciSendCmd (SDCC2_HC_BASE, 0, 0, CMD_RESP_NONE, 0, 0, NULL, NULL);

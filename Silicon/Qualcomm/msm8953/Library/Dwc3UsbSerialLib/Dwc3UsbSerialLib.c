@@ -604,7 +604,20 @@ Dwc3HandleSetup (
         SendData = TRUE;
         break;
 
-      case 0x01: // CLEAR_FEATURE
+      case 0x01: // CLEAR_FEATURE (re-arm bulk endpoints cleanly on host reconnect)
+        if ((Setup->bmRequestType & 0x1FU) == 0x02U && Setup->wValue == 0) {
+          if (Setup->wIndex == 0x01U) {
+            Dwc3EpCmd (PHY_EP1_OUT, DEPCMD_CLEARSTALL, 0, 0, 0);
+            St->BulkOutArmed = 0;
+            Dwc3ArmBulkOut ();
+          } else if (Setup->wIndex == 0x81U) {
+            Dwc3EpCmd (PHY_EP1_IN, DEPCMD_CLEARSTALL, 0, 0, 0);
+            St->BulkInBusy = 0;
+            Dwc3KickBulkIn ();
+          }
+        }
+        break;
+
       case 0x03: // SET_FEATURE
       case 0x0B: // SET_INTERFACE
         break;
@@ -629,6 +642,10 @@ Dwc3HandleSetup (
 
       case 0x22: // SET_CONTROL_LINE_STATE (DTR = bit 0)
         St->DtrActive = Setup->wValue & 1U;
+        if (St->Configured) {
+          Dwc3ArmBulkOut ();
+          Dwc3KickBulkIn ();
+        }
         break;
 
       default:
