@@ -223,11 +223,40 @@ Dwc3UsbExitBootServicesCallback (
           OtgOk ? 1U : 0U));
   Dwc3UsbSerialPoll ();
 
-  // 2. Cleanly disconnect UEFI CDC-ACM gadget
-  Reg = MmioRead32 (DWC3_DCTL);
-  Reg &= ~(1U << 31); // Clear RUN_STOP
-  MmioWrite32 (DWC3_DCTL, Reg);
-  MemoryFence ();
+  // 2. Cleanly stop either UEFI xHCI Host (if XhciDxe ran) OR UEFI CDC-ACM Device gadget
+  if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) == 1U) {
+    UINT8   CapLen = MmioRead8 (DWC3_BASE);
+    UINT64  UsbCmd = DWC3_BASE + (UINT64)CapLen + 0x00ULL;
+    UINT64  UsbSts = DWC3_BASE + (UINT64)CapLen + 0x04ULL;
+    UINTN   Wait;
+
+    // Halt running xHCI controller (USBCMD.RUN=0, INTE=0) and wait for USBSTS.HCH=1
+    MmioWrite32 (UsbCmd, MmioRead32 (UsbCmd) & ~((1U << 0) | (1U << 2)));
+    MemoryFence ();
+    for (Wait = 0; Wait < 5000U; Wait++) {
+      if ((MmioRead32 (UsbSts) & (1U << 0)) != 0U) {
+        break;
+      }
+      MicroSecondDelay (10);
+    }
+
+    // Issue xHCI Host Controller Reset (HCRST=1) and wait for completion
+    MmioWrite32 (UsbCmd, MmioRead32 (UsbCmd) | (1U << 1));
+    MemoryFence ();
+    for (Wait = 0; Wait < 5000U; Wait++) {
+      if (((MmioRead32 (UsbCmd) & (1U << 1)) == 0U) &&
+          ((MmioRead32 (UsbSts) & (1U << 11)) == 0U))
+      {
+        break;
+      }
+      MicroSecondDelay (10);
+    }
+  } else {
+    Reg = MmioRead32 (DWC3_DCTL);
+    Reg &= ~(1U << 31); // Clear RUN_STOP
+    MmioWrite32 (DWC3_DCTL, Reg);
+    MemoryFence ();
+  }
 
   // 3. Clear Device-mode forced VBUS/SESSVLD bits in QSCRATCH_HS_PHY_CTRL (exact dwc3-qcom Host sequence)
   Reg = MmioRead32 (QSCRATCH_HS_PHY_CTRL);
