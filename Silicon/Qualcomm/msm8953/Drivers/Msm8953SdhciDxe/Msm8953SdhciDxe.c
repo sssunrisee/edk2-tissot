@@ -27,11 +27,13 @@
 // MSM8953 SDCC hardware addresses (verified from torvalds/linux msm8953.dtsi & gcc-msm8953.c)
 #define SDCC1_CORE_BASE          0x07824000ULL
 #define SDCC1_HC_BASE            0x07824900ULL
+#define GCC_SDCC1_APPS_CMD_RCGR  0x01842004ULL
 #define GCC_SDCC1_APPS_CBCR      0x01842018ULL
 #define GCC_SDCC1_AHB_CBCR       0x0184201CULL
 
 #define SDCC2_CORE_BASE          0x07864000ULL
 #define SDCC2_HC_BASE            0x07864900ULL
+#define GCC_SDCC2_APPS_CMD_RCGR  0x01843004ULL
 #define GCC_SDCC2_APPS_CBCR      0x01843018ULL
 #define GCC_SDCC2_AHB_CBCR       0x0184301CULL
 
@@ -126,7 +128,27 @@ STATIC CONST EFI_GUID mSdDpGuid = {
 };
 
 STATIC
-VOID
+BOOLEAN
+ConfigureSdccRcgXo (
+  IN UINT64  CmdRcgrReg
+  )
+{
+  // Select XO (19.2 MHz, SRC_SEL=0, HID_DIV=0, bypass mode) in CFG_RCGR (+4) and trigger UPDATE (bit 0)
+  MmioWrite32 (CmdRcgrReg + 4ULL, 0);
+  MemoryFence ();
+  MmioWrite32 (CmdRcgrReg, MmioRead32 (CmdRcgrReg) | 1U);
+  MemoryFence ();
+  for (UINTN t = 0; t < 1000; t++) {
+    if ((MmioRead32 (CmdRcgrReg) & 1U) == 0) {
+      return TRUE;
+    }
+    MicroSecondDelay (10);
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
 EnableGccClock (
   IN UINT64  CbcrReg
   )
@@ -135,13 +157,14 @@ EnableGccClock (
   if ((Val & 1U) == 0) {
     MmioWrite32 (CbcrReg, Val | 1U);
     MemoryFence ();
-    for (UINTN t = 0; t < 500; t++) {
-      if ((MmioRead32 (CbcrReg) & (1U << 31)) == 0) {
-        break;
-      }
-      MicroSecondDelay (10);
-    }
   }
+  for (UINTN t = 0; t < 500; t++) {
+    if ((MmioRead32 (CbcrReg) & (1U << 31)) == 0) {
+      return TRUE; // CLK_OFF == 0 -> clock is running!
+    }
+    MicroSecondDelay (10);
+  }
+  return FALSE;
 }
 
 STATIC
@@ -590,8 +613,11 @@ ProbeEmmcSdcc1 (
   UINT16      HostVer;
   UINT16      ClkCtl;
 
-  EnableGccClock (GCC_SDCC1_AHB_CBCR);
-  EnableGccClock (GCC_SDCC1_APPS_CBCR);
+  if (!EnableGccClock (GCC_SDCC1_AHB_CBCR) || !EnableGccClock (GCC_SDCC1_APPS_CBCR)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC1(eMMC) clocks OFF (AHB=0x%08x APPS=0x%08x), skipping safely\n",
+            MmioRead32 (GCC_SDCC1_AHB_CBCR), MmioRead32 (GCC_SDCC1_APPS_CBCR)));
+    return;
+  }
   HandleQcomPwrCtlIrq (SDCC1_CORE_BASE);
 
   HostVer = MmioRead16 (SDCC1_HC_BASE + SDHCI_HOST_VERSION);
@@ -708,8 +734,12 @@ ProbeMicroSdSdcc2 (
   BOOLEAN     HighCap = FALSE;
   UINT8       TestBuf[512];
 
-  EnableGccClock (GCC_SDCC2_AHB_CBCR);
-  EnableGccClock (GCC_SDCC2_APPS_CBCR);
+  ConfigureSdccRcgXo (GCC_SDCC2_APPS_CMD_RCGR);
+  if (!EnableGccClock (GCC_SDCC2_AHB_CBCR) || !EnableGccClock (GCC_SDCC2_APPS_CBCR)) {
+    DEBUG ((DEBUG_ERROR, "Msm8953SdhciDxe: SDCC2(microSD) clocks OFF (AHB=0x%08x APPS=0x%08x), skipping safely\n",
+            MmioRead32 (GCC_SDCC2_AHB_CBCR), MmioRead32 (GCC_SDCC2_APPS_CBCR)));
+    return;
+  }
 
   // Enable Qualcomm SDHCI HC mode & handle PWRCTL handshake
   MmioWrite32 (SDCC2_CORE_BASE + CORE_HC_MODE, MmioRead32 (SDCC2_CORE_BASE + CORE_HC_MODE) | 0x05U);

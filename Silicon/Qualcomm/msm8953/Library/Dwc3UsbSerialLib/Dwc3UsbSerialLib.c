@@ -1037,10 +1037,8 @@ Dwc3UsbSerialWrite (
     St->TxHead             = NextHead;
   }
 
-  // Kick Bulk IN immediately if idle, else let 100Hz Dwc3UsbPollDxe drain without per-byte MMIO stall
-  if (St->Configured && !St->BulkInBusy) {
-    Dwc3KickBulkIn ();
-  } else if (!ArmMmuEnabled ()) {
+  // Single fast poll when configured so early DXE logs drain smoothly without multi-spin lag
+  if (St->Configured || !ArmMmuEnabled ()) {
     Dwc3UsbSerialPoll ();
   }
 

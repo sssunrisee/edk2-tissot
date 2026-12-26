@@ -26,6 +26,7 @@
 [Protocols]
   gEfiBlockIoProtocolGuid
   gEfiDevicePathProtocolGuid
+  gEfiTimerArchProtocolGuid
 
 [Depex]
-  TRUE
+  gEfiTimerArchProtocolGuid
