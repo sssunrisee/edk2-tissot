@@ -330,9 +330,12 @@ Dwc3UsbPollDxeEntryPoint (
     return Status;
   }
 
+  // CRITICAL: Use TPL_CALLBACK (8) < TPL_NOTIFY (16) so EDK2 XhciDxe's ExitBootServices
+  // callback (which runs at TPL_NOTIFY) finishes shutting down UEFI xHCI FIRST, and ONLY
+  // AFTER XhciDxe is completely done do we reset DWC3 + PHYs cleanly for Windows usbxhci.sys!
   gBS->CreateEventEx (
          EVT_NOTIFY_SIGNAL,
-         TPL_NOTIFY,
+         TPL_CALLBACK,
          Dwc3UsbExitBootServicesCallback,
          NULL,
          &gEfiEventExitBootServicesGuid,
