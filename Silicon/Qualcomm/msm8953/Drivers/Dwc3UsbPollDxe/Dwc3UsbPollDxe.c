@@ -219,9 +219,11 @@ Dwc3UsbExitBootServicesCallback (
 
   // 1. Enable 5V OTG VBUS boost on PMI8950 (SID=2, 0x1242 |= BIT0) so USB OTG mice/keyboards get 5V!
   OtgOk = EnablePmi8950OtgVbus ();
-  DEBUG ((DEBUG_ERROR, "Dwc3UsbPollDxe: ExitBootServices -> PMI8950 5V OTG VBUS=%u, resetting DWC3 to xHCI Host\n",
-          OtgOk ? 1U : 0U));
-  Dwc3UsbSerialPoll ();
+  if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) != 1U) {
+    DEBUG ((DEBUG_ERROR, "Dwc3UsbPollDxe: ExitBootServices -> PMI8950 5V OTG VBUS=%u, resetting DWC3 to xHCI Host\n",
+            OtgOk ? 1U : 0U));
+    Dwc3UsbSerialPoll ();
+  }
 
   // 2. Cleanly stop either UEFI xHCI Host (if XhciDxe ran) OR UEFI CDC-ACM Device gadget
   if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) == 1U) {

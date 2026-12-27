@@ -751,6 +751,12 @@ Dwc3UsbSerialPoll (
     return;
   }
 
+  // Never touch Device-mode DWC3 registers (GEVNTCOUNT0 / DEPCMD) when DWC3 is in xHCI Host mode!
+  if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) == 1U) {
+    St->Configured = 0;
+    return;
+  }
+
   IrqState = ArmGetInterruptState ();
   ArmDisableInterrupts ();
 
@@ -1030,6 +1036,10 @@ Dwc3UsbSerialWrite (
     return 0;
   }
   if (St->Magic != DWC3_SHARED_MAGIC || !St->HardwareOk) {
+    return 0;
+  }
+  if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) == 1U) {
+    St->Configured = 0;
     return 0;
   }
 
