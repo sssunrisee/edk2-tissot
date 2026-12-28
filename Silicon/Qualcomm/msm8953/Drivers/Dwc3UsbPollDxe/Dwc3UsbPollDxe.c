@@ -37,9 +37,10 @@
 #define DWC3_GFLADJ               (DWC3_BASE + 0xC630ULL)
 #define DWC3_DCTL                 (DWC3_BASE + 0xC704ULL)
 
-STATIC EFI_EVENT  mUsbPollTimerEvent = NULL;
-STATIC EFI_EVENT  mExitBootServicesEvent = NULL;
-STATIC BOOLEAN    mInMonitor = FALSE;
+STATIC EFI_EVENT                   mUsbPollTimerEvent = NULL;
+STATIC EFI_EVENT                   mExitBootServicesEvent = NULL;
+STATIC EFI_RESET_NOTIFICATION_PROTOCOL *mResetNotify = NULL;
+STATIC BOOLEAN                     mInMonitor = FALSE;
 
 STATIC
 BOOLEAN
@@ -217,6 +218,13 @@ Dwc3UsbExitBootServicesCallback (
     mUsbPollTimerEvent = NULL;
   }
 
+  // CRITICAL: Unregister Boot-Services ResetNotify callback BEFORE Windows frees DXE memory!
+  // Leaving it registered causes ResetSystemRuntimeDxe to jump into freed RAM -> MEMORY_MANAGEMENT BSOD on every shutdown/reboot!
+  if (mResetNotify != NULL) {
+    mResetNotify->UnregisterResetNotify (mResetNotify, TissotResetNotifyCallback);
+    mResetNotify = NULL;
+  }
+
   // 1. Enable 5V OTG VBUS boost on PMI8950 (SID=2, 0x1242 |= BIT0) so USB OTG mice/keyboards get 5V!
   OtgOk = EnablePmi8950OtgVbus ();
   if (((MmioRead32 (DWC3_GCTL) >> 12) & 3U) != 1U) {
@@ -346,11 +354,10 @@ Dwc3UsbPollDxeEntryPoint (
 
   // Capture ResetData from SimpleInit/UEFI apps BEFORE ResetSystemRuntimeDxe strips it on Warm/Cold resets
   {
-    EFI_RESET_NOTIFICATION_PROTOCOL  *ResetNotify = NULL;
-    if (!EFI_ERROR (gBS->LocateProtocol (&gEfiResetNotificationProtocolGuid, NULL, (VOID **)&ResetNotify)) &&
-        ResetNotify != NULL)
+    if (!EFI_ERROR (gBS->LocateProtocol (&gEfiResetNotificationProtocolGuid, NULL, (VOID **)&mResetNotify)) &&
+        mResetNotify != NULL)
     {
-      ResetNotify->RegisterResetNotify (ResetNotify, TissotResetNotifyCallback);
+      mResetNotify->RegisterResetNotify (mResetNotify, TissotResetNotifyCallback);
     }
   }
 
